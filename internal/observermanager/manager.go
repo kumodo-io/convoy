@@ -164,7 +164,15 @@ func (o *Options) Run(ctx context.Context) error {
 	if err := shardingCfg.Validate(); err != nil {
 		return fmt.Errorf("sharding: %w", err)
 	}
-	coord := sharding.NewCoordinator(kube, shardingCfg)
+	// A separate client, so that the leases do not share the rate limit of the other
+	// requests and every renewal of a tick fits in it.
+	leaseCfg := rest.CopyConfig(cfg)
+	leaseCfg.QPS, leaseCfg.Burst = sharding.ClientRateLimits(shardingCfg)
+	leaseKube, err := kubernetes.NewForConfig(leaseCfg)
+	if err != nil {
+		return err
+	}
+	coord := sharding.NewCoordinator(leaseKube, shardingCfg)
 	sharder := coord.Sharder()
 	owns := func(namespace, name string) bool { return coord.Owns(sharder.Shard(namespace, name)) }
 

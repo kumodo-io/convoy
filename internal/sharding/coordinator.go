@@ -113,8 +113,22 @@ func (cfg Config) Validate() error {
 }
 
 // ClientRateLimits returns the client-side QPS and burst for the lease client of a
-// Coordinator with cfg.
-func ClientRateLimits(cfg Config) (qps float32, burst int) { return 0, 0 }
+// Coordinator with cfg. The burst holds the requests of one tick that owns every
+// shard (a get and an update per shard, plus the member lease and the list), so a
+// tick never waits for the limiter past its time limit. The QPS is twice the mean
+// rate. The client-go defaults are the floor.
+func ClientRateLimits(cfg Config) (qps float32, burst int) {
+	cfg = cfg.withDefaults()
+	burst = max(2*cfg.Shards+2, defaultClientBurst)
+	qps = max(float32(2*burst)/float32(cfg.RenewInterval.Seconds()), defaultClientQPS)
+	return qps, burst
+}
+
+// The client-go defaults for a rest.Config with no limits.
+const (
+	defaultClientQPS   = 5
+	defaultClientBurst = 10
+)
 
 func (cfg Config) withDefaults() Config {
 	if cfg.Shards < 1 {
@@ -300,6 +314,9 @@ func (c *Coordinator) tick(ctx context.Context) {
 			// Dropped also when the release fails: the shard now belongs to another replica.
 			c.release(ctx, i)
 		}
+	}
+	if ctx.Err() != nil {
+		klog.ErrorS(ctx.Err(), "tick ran out of time: some shards were not renewed or claimed", "component", c.cfg.Component, "limit", c.cfg.RenewInterval)
 	}
 	c.setOwned(newOwned)
 }
