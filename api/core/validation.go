@@ -307,6 +307,12 @@ func validateReleaseMutation(m *ReleaseMutation, fldPath *field.Path) field.Erro
 	return allErrs
 }
 
+// ReleaseWarnings returns the warnings for the spec and the mutations of a Release.
+func ReleaseWarnings(release *Release) []string { return nil }
+
+// ReleaseMutationWarnings returns the warnings for the mutations of a Release.
+func ReleaseMutationWarnings(release *Release) []string { return nil }
+
 func knownWaveStrategy(s ReleaseWaveStrategy) bool {
 	switch s {
 	case ReleaseWaveStrategyWaitForApplied, ReleaseWaveStrategyWaitForHealthy, ReleaseWaveStrategyWaitForHealthyWithTimeout:
