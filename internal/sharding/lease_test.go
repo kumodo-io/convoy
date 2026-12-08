@@ -111,6 +111,27 @@ func TestConfig_Validate(t *testing.T) {
 	}
 }
 
+func TestClientRateLimits(t *testing.T) {
+	tests := []struct {
+		name  string
+		cfg   Config
+		qps   float32
+		burst int
+	}{
+		{name: "defaults keep the client-go floor", cfg: Config{}, qps: 5, burst: 10},
+		{name: "32 shards every 10s", cfg: Config{Shards: 32, RenewInterval: 10 * time.Second}, qps: 13.2, burst: 66},
+		{name: "8 shards every 2s", cfg: Config{Shards: 8, RenewInterval: 2 * time.Second}, qps: 18, burst: 18},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			qps, burst := ClientRateLimits(tt.cfg)
+			if burst != tt.burst || qps < tt.qps-0.01 || qps > tt.qps+0.01 {
+				t.Errorf("ClientRateLimits() = %v, %d, want %v, %d (a tick fits in the burst)", qps, burst, tt.qps, tt.burst)
+			}
+		})
+	}
+}
+
 func TestCoordinator_OwnershipLapsesWithoutTick(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	clk := &testClock{t: time.Unix(1_700_000_000, 0)}

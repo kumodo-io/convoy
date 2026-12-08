@@ -112,6 +112,10 @@ func (cfg Config) Validate() error {
 	return nil
 }
 
+// ClientRateLimits returns the client-side QPS and burst for the lease client of a
+// Coordinator with cfg.
+func ClientRateLimits(cfg Config) (qps float32, burst int) { return 0, 0 }
+
 func (cfg Config) withDefaults() Config {
 	if cfg.Shards < 1 {
 		cfg.Shards = 1
