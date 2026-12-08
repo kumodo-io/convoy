@@ -100,8 +100,10 @@ func (Strategy) Validate(_ context.Context, obj runtime.Object) field.ErrorList 
 	return core.ValidateRelease(obj.(*core.Release))
 }
 
-// WarningsOnCreate returns no warnings.
-func (Strategy) WarningsOnCreate(_ context.Context, _ runtime.Object) []string { return nil }
+// WarningsOnCreate warns about fields that have no effect.
+func (Strategy) WarningsOnCreate(_ context.Context, obj runtime.Object) []string {
+	return core.ReleaseWarnings(obj.(*core.Release))
+}
 
 // Canonicalize is a no-op.
 func (Strategy) Canonicalize(_ runtime.Object) {}
@@ -117,8 +119,10 @@ func (Strategy) ValidateUpdate(_ context.Context, obj, old runtime.Object) field
 	return core.ValidateReleaseUpdate(obj.(*core.Release), old.(*core.Release))
 }
 
-// WarningsOnUpdate returns no warnings.
-func (Strategy) WarningsOnUpdate(_ context.Context, _, _ runtime.Object) []string { return nil }
+// WarningsOnUpdate warns about fields that have no effect.
+func (Strategy) WarningsOnUpdate(_ context.Context, obj, _ runtime.Object) []string {
+	return core.ReleaseWarnings(obj.(*core.Release))
+}
 
 // GetResetFields declares that the main endpoint owns everything except status.
 func (Strategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
@@ -228,6 +232,11 @@ func (PinStrategy) ValidateUpdate(_ context.Context, obj, old runtime.Object) fi
 	return nil
 }
 
+// WarningsOnUpdate returns no warnings: this endpoint does not change the spec.
+func (PinStrategy) WarningsOnUpdate(_ context.Context, _, _ runtime.Object) []string {
+	return nil
+}
+
 // GetResetFields declares that the pin endpoint owns only pin.
 func (PinStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	return map[fieldpath.APIVersion]*fieldpath.Set{
@@ -274,6 +283,11 @@ func (MutationsStrategy) ValidateUpdate(_ context.Context, obj, _ runtime.Object
 	return core.ValidateReleaseMutations(obj.(*core.Release))
 }
 
+// WarningsOnUpdate warns only about the mutations, the one field this endpoint changes.
+func (MutationsStrategy) WarningsOnUpdate(_ context.Context, obj, _ runtime.Object) []string {
+	return core.ReleaseMutationWarnings(obj.(*core.Release))
+}
+
 // GetResetFields declares that the mutations endpoint owns only mutations.
 func (MutationsStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	return map[fieldpath.APIVersion]*fieldpath.Set{
@@ -317,6 +331,11 @@ func (LifecycleStrategy) PrepareForUpdate(_ context.Context, obj, old runtime.Ob
 // ValidateUpdate validates the lifecycle hooks.
 func (LifecycleStrategy) ValidateUpdate(_ context.Context, obj, _ runtime.Object) field.ErrorList {
 	return core.ValidateReleaseLifecycle(obj.(*core.Release))
+}
+
+// WarningsOnUpdate returns no warnings: this endpoint does not change the spec.
+func (LifecycleStrategy) WarningsOnUpdate(_ context.Context, _, _ runtime.Object) []string {
+	return nil
 }
 
 // GetResetFields declares that the lifecycle endpoint owns only lifecycle.
