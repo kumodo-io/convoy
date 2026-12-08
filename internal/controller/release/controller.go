@@ -248,10 +248,8 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 	applied := newStatus.LastSuccessful != nil && newStatus.LastSuccessful.RenderRef == outcome.attempt.RenderRef
 	healthy := applied && c.verdictFn(ctx, rel, outcome.attempt.RenderRef, c.now()) == renderVerdictHealthy
 	newStatus.LastHealthy = lastHealthy(rel, outcome.attempt.RenderRef, healthy)
-	// A forced sync (/sync?force) re-drives a held render; record which force request
-	// was handled so it is one-shot.
-	if forceAt, forced := pendingForceSync(rel); forced {
-		newStatus.LastHandledForceSyncAt = forceAt
+	if outcome.handledForceSyncAt != nil {
+		newStatus.LastHandledForceSyncAt = outcome.handledForceSyncAt
 	}
 	// The rollout state was decided by the state machine in reconcile (planRollout, or
 	// the wave gate). Stamp it — but PRESERVE the prior rollout when this reconcile
@@ -763,6 +761,9 @@ type reconcileOutcome struct {
 	// handledSyncAt, when set, is the /sync request time this reconcile satisfied;
 	// the caller records it in status.lastHandledSyncAt.
 	handledSyncAt *metav1.Time
+	// handledForceSyncAt, when set, is the /sync?force request time this reconcile
+	// used up; the caller records it in status.lastHandledForceSyncAt.
+	handledForceSyncAt *metav1.Time
 	// waves is the per-wave apply progress for status.waves (controller owns the
 	// `applied` field; the observer owns `healthy`).
 	waves []corev1alpha1.ResourceWaveStatus
@@ -789,10 +790,13 @@ type reconcileState struct {
 	// force is set when this reconcile satisfies a /sync?force request: it bypasses
 	// the pre-apply dry-run and clears a held Failed/RolledBack rollout.
 	force bool
-	// forceRequestedAt is the force-request time this reconcile handled, recorded in
-	// status.lastHandledForceSyncAt so the one-shot force isn't re-triggered.
+	// forceRequestedAt is the pending force-request time, recorded in
+	// status.lastHandledForceSyncAt once the apply ran so the force is one-shot.
 	forceRequestedAt *metav1.Time
-	attempt          corev1alpha1.ReleaseAttemptedRenderStatus
+	// applyAttempted is set once the apply ran: only then is a forced sync used up, so
+	// a reconcile that fails before the apply keeps it pending (KB-15).
+	applyAttempted bool
+	attempt        corev1alpha1.ReleaseAttemptedRenderStatus
 
 	// Produced by stageRender, consumed by stageGates/stageSync.
 	art     artifact.Artifact
@@ -908,6 +912,9 @@ func (c *Controller) reconcile(ctx context.Context, rel *corev1alpha1.Release) (
 		return out, nil
 	}
 	out, err := c.stageSync(ctx, st)
+	if st.force && st.applyAttempted {
+		out.handledForceSyncAt = st.forceRequestedAt
+	}
 	// The rollout state was decided pre-apply by planRollout; the wave gate is the one
 	// apply-time exception that may override it (a wave timeout is only observable while
 	// applying), so keep an outcome-set rollout and fall back to the plan otherwise.
@@ -1250,6 +1257,7 @@ func (c *Controller) stageSync(ctx context.Context, st *reconcileState) (reconci
 			return out, nil
 		}
 
+		st.applyAttempted = true
 		waveApplied, err := c.deployer.Deploy(ctx, cluster, w.Objects)
 		if err != nil {
 			if errors.Is(err, render.ErrUnsupported) || errors.Is(err, clusterconn.ErrUnsupported) {
