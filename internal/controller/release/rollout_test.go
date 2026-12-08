@@ -794,7 +794,6 @@ func TestRollout_ForceStaysPendingUntilApply(t *testing.T) {
 	}{
 		{name: "source fetch fails", cluster: reachableCluster(), coord: sourceDown, deployer: &fakeDeployer{}},
 		{name: "cluster unreachable", cluster: unreachableCluster(), coord: readyCoordinator(), deployer: &fakeDeployer{}},
-		{name: "apply fails", cluster: reachableCluster(), coord: readyCoordinator(), deployer: &fakeDeployer{err: errors.New("apply failed")}},
 	}
 	renderRef := probeRenderRef(t)
 	for _, tt := range tests {
@@ -853,5 +852,34 @@ func TestRollout_ForceHandledOnceAWaveApplied(t *testing.T) {
 	}
 	if got.Status.LastHandledForceSyncAt == nil {
 		t.Error("lastHandledForceSyncAt not recorded after a wave applied")
+	}
+}
+
+// TestRollout_ForceUsedUpByFailedApply: a forced sync is one-shot once the apply ran;
+// a failed apply does not keep it pending for the next reconcile or a later render.
+func TestRollout_ForceUsedUpByFailedApply(t *testing.T) {
+	rel := manifestsRelease()
+	withFailurePolicy(rel, corev1alpha1.RollbackPolicyNever)
+	rel.Status.Rollout = &corev1alpha1.RolloutStatus{
+		State: corev1alpha1.RolloutStateFailed, RenderRef: probeRenderRef(t), StartedAt: pastStart,
+	}
+	rel.Annotations = map[string]string{
+		corev1alpha1.SyncRequestedAtAnnotation:      requestStamp,
+		corev1alpha1.SyncForceRequestedAtAnnotation: requestStamp,
+	}
+	deployer := &fakeDeployer{err: errors.New("apply failed")}
+	c, client := newTestController(t, rel, reachableCluster(), readyCoordinator(), deployer)
+	setHealth(c, false)
+
+	_ = c.syncHandler(context.Background(), "ns/r1")
+	if !deployer.called {
+		t.Fatal("force did not reach the apply")
+	}
+	got := statusUpdate(client.Actions())
+	if got == nil {
+		t.Fatal("no status write recorded")
+	}
+	if got.Status.LastHandledForceSyncAt == nil {
+		t.Error("lastHandledForceSyncAt not recorded after a failed apply (force must be one-shot)")
 	}
 }
