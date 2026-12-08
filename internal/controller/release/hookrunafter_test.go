@@ -41,7 +41,7 @@ func relWithPostSync(ra *corev1alpha1.LifecycleHookRunAfter, withHealth bool) *c
 
 func runPostSync(t *testing.T, c *Controller, rel *corev1alpha1.Release) hookPhaseResult {
 	t.Helper()
-	res, err := c.runHookPhase(context.Background(), rel, hookCluster, corev1alpha1.LifecycleHookPhasePostSync, hookRenderRef)
+	res, err := c.runHookPhase(ownedCtx(), rel, hookCluster, corev1alpha1.LifecycleHookPhasePostSync, hookRenderRef)
 	if err != nil {
 		t.Fatalf("runHookPhase: %v", err)
 	}

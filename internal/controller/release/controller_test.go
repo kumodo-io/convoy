@@ -240,7 +240,7 @@ func cmRef(name string) inventory.Ref {
 // across these tests). The store is in-memory in tests, so writes never fail.
 func putInv(t *testing.T, c *Controller, refs ...inventory.Ref) {
 	t.Helper()
-	if err := c.inventory.Put(context.Background(), "ns", "r1", refs); err != nil {
+	if err := c.inventory.inner.Put(context.Background(), "ns", "r1", refs); err != nil {
 		t.Fatalf("seeding inventory: %v", err)
 	}
 }

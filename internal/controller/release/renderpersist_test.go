@@ -56,7 +56,7 @@ func TestSyncHandler_PersistsRenderAndHistory(t *testing.T) {
 	c, _ := newTestController(t, rel, reachableCluster(), coord, deployer)
 
 	bs := blobstore.NewMemory()
-	c.renderStore = renderstore.New(bs)
+	c.renderStore = &fencedRenders{renderstore.New(bs)}
 
 	ctx := context.Background()
 	if err := c.syncHandler(ctx, "ns/r1"); err != nil {
@@ -86,7 +86,7 @@ func TestSyncHandler_PersistsRenderAndHistory(t *testing.T) {
 	}
 
 	// Exactly one history entry, referencing a render whose blob exists.
-	hist, err := c.renderStore.History(ctx, "ns", "r1")
+	hist, err := renders(c).History(ctx, "ns", "r1")
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestSyncHandler_PersistsRenderAndHistory(t *testing.T) {
 	if hist[0].RenderRef == "" || hist[0].SyncedAt.IsZero() {
 		t.Errorf("history entry missing renderRef/syncedAt: %+v", hist[0])
 	}
-	if ok, _ := c.renderStore.HasRender(ctx, "ns", "r1", hist[0].RenderRef); !ok {
+	if ok, _ := renders(c).HasRender(ctx, "ns", "r1", hist[0].RenderRef); !ok {
 		t.Errorf("history renderRef %q has no stored blob", hist[0].RenderRef)
 	}
 }
@@ -116,7 +116,7 @@ func TestSyncHandler_HistoryDedupsAcrossReconciles(t *testing.T) {
 	rel := manifestsRelease()
 	rel.Spec.Content = manifestsContent(cmFile)
 	c, _ := newTestController(t, rel, reachableCluster(), coord, &fakeDeployer{})
-	c.renderStore = renderstore.New(blobstore.NewMemory())
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
 
 	ctx := context.Background()
 	for i := range 3 {
@@ -124,7 +124,7 @@ func TestSyncHandler_HistoryDedupsAcrossReconciles(t *testing.T) {
 			t.Fatalf("syncHandler #%d: %v", i, err)
 		}
 	}
-	hist, err := c.renderStore.History(ctx, "ns", "r1")
+	hist, err := renders(c).History(ctx, "ns", "r1")
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestSyncHandler_PersistFailureBlocksApply(t *testing.T) {
 	rel.Spec.Content = manifestsContent(cmFile)
 	deployer := &fakeDeployer{}
 	c, _ := newTestController(t, rel, reachableCluster(), coord, deployer)
-	c.renderStore = renderstore.New(failingBlobStore{})
+	c.renderStore = &fencedRenders{renderstore.New(failingBlobStore{})}
 
 	// The reconcile surfaces the persist error (retryable); crucially, nothing was
 	// applied — persist precedes apply.
@@ -184,8 +184,8 @@ func TestSyncHandler_RollbackAppliesStoredRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MarshalManifest: %v", err)
 	}
-	c.renderStore = renderstore.New(blobstore.NewMemory())
-	if err := c.renderStore.PutRender(context.Background(), "ns", "r1", rollbackRef, manifest); err != nil {
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
+	if err := renders(c).PutRender(context.Background(), "ns", "r1", rollbackRef, manifest); err != nil {
 		t.Fatalf("PutRender: %v", err)
 	}
 
@@ -214,7 +214,7 @@ func TestSyncHandler_RollbackDoesNotDuplicateHistory(t *testing.T) {
 	const rollbackRef = "sha256:rollback"
 	rel.Pin = new(corev1alpha1.ReleasePin{RenderRef: rollbackRef})
 	c, _ := newTestController(t, rel, reachableCluster(), coord, &fakeDeployer{})
-	c.renderStore = renderstore.New(blobstore.NewMemory())
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
 
 	ctx := context.Background()
 	oldCM := &unstructured.Unstructured{Object: map[string]any{
@@ -222,15 +222,15 @@ func TestSyncHandler_RollbackDoesNotDuplicateHistory(t *testing.T) {
 		metadataKey: map[string]any{nameKey: oldCMName, namespaceKey: "ns"},
 	}}
 	manifest, _ := render.MarshalManifest([]*unstructured.Unstructured{oldCM})
-	_ = c.renderStore.PutRender(ctx, "ns", "r1", rollbackRef, manifest)
+	_ = renders(c).PutRender(ctx, "ns", "r1", rollbackRef, manifest)
 	// The rollback target was deployed before, so it already has a history entry.
-	_ = c.renderStore.AppendHistory(ctx, "ns", "r1",
+	_ = renders(c).AppendHistory(ctx, "ns", "r1",
 		renderstore.HistoryEntry{RenderRef: rollbackRef, SyncedAt: metav1.NewTime(time.Date(2026, 6, 24, 12, 0, 0, 0, time.UTC))})
 
 	if err := c.syncHandler(ctx, "ns/r1"); err != nil {
 		t.Fatalf("syncHandler: %v", err)
 	}
-	hist, _ := c.renderStore.History(ctx, "ns", "r1")
+	hist, _ := renders(c).History(ctx, "ns", "r1")
 	if len(hist) != 1 {
 		t.Fatalf("history has %d entries after rollback, want 1 (no duplicate for a re-deployed render)", len(hist))
 	}
@@ -246,7 +246,7 @@ func TestSyncHandler_RollbackToMissingRenderHolds(t *testing.T) {
 	rel.Pin = new(corev1alpha1.ReleasePin{RenderRef: "sha256:ghost"})
 	deployer := &fakeDeployer{}
 	c, client := newTestController(t, rel, reachableCluster(), readyCoordinator(), deployer)
-	c.renderStore = renderstore.New(blobstore.NewMemory()) // empty store
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())} // empty store
 
 	if err := c.syncHandler(context.Background(), "ns/r1"); err != nil {
 		t.Fatalf("syncHandler: %v", err)
@@ -266,19 +266,19 @@ func TestSyncHandler_RollbackToMissingRenderHolds(t *testing.T) {
 func TestFinalize_DeletesRenderStore(t *testing.T) {
 	rel := deletingRelease(true, false) // keepWorkloads: skip cluster prune
 	c, _ := newTestController(t, rel, reachableCluster(), readyCoordinator(), &fakeDeployer{})
-	c.renderStore = renderstore.New(blobstore.NewMemory())
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
 
 	ctx := context.Background()
-	_ = c.renderStore.PutRender(ctx, "ns", "r1", "sha256:kept", []byte("x"))
-	_ = c.renderStore.AppendHistory(ctx, "ns", "r1", renderstore.HistoryEntry{RenderRef: "sha256:kept", SyncedAt: metav1.Now()})
+	_ = renders(c).PutRender(ctx, "ns", "r1", "sha256:kept", []byte("x"))
+	_ = renders(c).AppendHistory(ctx, "ns", "r1", renderstore.HistoryEntry{RenderRef: "sha256:kept", SyncedAt: metav1.Now()})
 
 	if err := c.syncHandler(ctx, "ns/r1"); err != nil {
 		t.Fatalf("syncHandler (finalize): %v", err)
 	}
-	if ok, _ := c.renderStore.HasRender(ctx, "ns", "r1", "sha256:kept"); ok {
+	if ok, _ := renders(c).HasRender(ctx, "ns", "r1", "sha256:kept"); ok {
 		t.Error("render blob survived finalize")
 	}
-	if hist, _ := c.renderStore.History(ctx, "ns", "r1"); len(hist) != 0 {
+	if hist, _ := renders(c).History(ctx, "ns", "r1"); len(hist) != 0 {
 		t.Errorf("history survived finalize: %d entries", len(hist))
 	}
 }
@@ -296,14 +296,14 @@ func TestSyncHandler_GCPrunesHistoryOnReconcile(t *testing.T) {
 	rel.Spec.Content = manifestsContent(cmFile)
 	rel.Spec.RetentionPolicy.KeepHistory = new(1)
 	c, _ := newTestController(t, rel, reachableCluster(), coord, &fakeDeployer{})
-	c.renderStore = renderstore.New(blobstore.NewMemory())
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
 
 	ctx := context.Background()
 	// Two older deploys already in the log (before the fixed reconcile time).
 	old := metav1.NewTime(time.Date(2026, 6, 24, 12, 0, 0, 0, time.UTC))
 	for _, ref := range []string{"sha256:old1", "sha256:old2"} {
-		_ = c.renderStore.PutRender(ctx, "ns", "r1", ref, []byte(ref))
-		_ = c.renderStore.AppendHistory(ctx, "ns", "r1", renderstore.HistoryEntry{RenderRef: ref, SyncedAt: old})
+		_ = renders(c).PutRender(ctx, "ns", "r1", ref, []byte(ref))
+		_ = renders(c).AppendHistory(ctx, "ns", "r1", renderstore.HistoryEntry{RenderRef: ref, SyncedAt: old})
 	}
 
 	if err := c.syncHandler(ctx, "ns/r1"); err != nil {
@@ -311,11 +311,11 @@ func TestSyncHandler_GCPrunesHistoryOnReconcile(t *testing.T) {
 	}
 
 	// keepHistory=1 → only the newest entry (this reconcile's render) survives.
-	hist, _ := c.renderStore.History(ctx, "ns", "r1")
+	hist, _ := renders(c).History(ctx, "ns", "r1")
 	if len(hist) != 1 {
 		t.Fatalf("history = %d entries after GC, want 1", len(hist))
 	}
-	if ok, _ := c.renderStore.HasRender(ctx, "ns", "r1", "sha256:old1"); ok {
+	if ok, _ := renders(c).HasRender(ctx, "ns", "r1", "sha256:old1"); ok {
 		t.Error("pruned blob old1 should be reclaimed")
 	}
 }
@@ -351,11 +351,11 @@ func TestSyncHandler_PopulatesResolvedRetentionStatus(t *testing.T) {
 	rel.Spec.Content = manifestsContent(cmFile)
 	rel.Spec.RetentionPolicy.KeepHistory = new(0) // unlimited: nothing pruned
 	c, client := newTestController(t, rel, reachableCluster(), coord, &fakeDeployer{})
-	c.renderStore = renderstore.New(blobstore.NewMemory())
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
 
 	// A pre-existing older deploy, plus this reconcile's — count should be 2.
-	_ = c.renderStore.PutRender(context.Background(), "ns", "r1", "sha256:old", []byte("old"))
-	_ = c.renderStore.AppendHistory(context.Background(), "ns", "r1",
+	_ = renders(c).PutRender(context.Background(), "ns", "r1", "sha256:old", []byte("old"))
+	_ = renders(c).AppendHistory(context.Background(), "ns", "r1",
 		renderstore.HistoryEntry{RenderRef: "sha256:old", SyncedAt: metav1.NewTime(time.Date(2026, 6, 24, 12, 0, 0, 0, time.UTC))})
 
 	if err := c.syncHandler(context.Background(), "ns/r1"); err != nil {
@@ -387,7 +387,7 @@ func TestSyncHandler_DryRunFailureBlocksPersistAndApply(t *testing.T) {
 	deployer := &fakeDeployer{dryRunErr: errors.New("field is immutable")}
 	c, client := newTestController(t, rel, reachableCluster(), coord, deployer)
 	bs := blobstore.NewMemory()
-	c.renderStore = renderstore.New(bs)
+	c.renderStore = &fencedRenders{renderstore.New(bs)}
 
 	if err := c.syncHandler(context.Background(), "ns/r1"); err != nil {
 		t.Fatalf("syncHandler: %v", err)
@@ -484,3 +484,8 @@ func (failingBlobStore) Get(context.Context, string) ([]byte, error) {
 func (failingBlobStore) Exists(context.Context, string) (bool, error)   { return false, nil }
 func (failingBlobStore) List(context.Context, string) ([]string, error) { return nil, nil }
 func (failingBlobStore) Delete(context.Context, string) error           { return nil }
+
+// renders is the render store of c, for the checks of a test.
+func renders(c *Controller) *renderstore.RenderStore {
+	return c.renderStore.inner.(*renderstore.RenderStore)
+}

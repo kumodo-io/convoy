@@ -202,18 +202,23 @@ func TestCoordinator_OnChangeFires(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
 	c := newTestCoordinator(client, clk, "r1", 4)
+	ctx := t.Context()
 
-	var fired int
-	c.OnChange(func() { fired++ })
+	fired := make(chan struct{}, 10)
+	c.OnChange(func() { fired <- struct{}{} })
+	go c.runCallbacks(ctx)
 
-	c.tick(context.Background()) // gains all 4 shards -> change
-	if fired == 0 {
+	c.tick(ctx) // gains all 4 shards -> change
+	select {
+	case <-fired:
+	case <-time.After(2 * time.Second):
 		t.Fatal("OnChange should fire when ownership first populates")
 	}
-	before := fired
-	c.tick(context.Background()) // steady state -> no change
-	if fired != before {
-		t.Fatalf("OnChange fired on steady state (%d -> %d)", before, fired)
+	c.tick(ctx) // steady state -> no change
+	select {
+	case <-fired:
+		t.Fatal("OnChange fired on steady state")
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 

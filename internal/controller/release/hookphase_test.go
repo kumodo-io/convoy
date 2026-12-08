@@ -131,7 +131,11 @@ func armedItem(name string, renderRef string, state *corev1alpha1.LifecycleHookS
 
 func newHookController(runner HookRunner, store inventory.Store) *Controller {
 	fixed := metav1.NewTime(time.Date(2026, 7, 30, 12, 0, 0, 0, time.UTC))
-	return &Controller{hookRunner: runner, inventory: store, now: func() metav1.Time { return fixed }}
+	c := &Controller{inventory: fencedInventory{store}, now: func() metav1.Time { return fixed }}
+	if runner != nil {
+		c.hookRunner = &fencedHooks{runner}
+	}
+	return c
 }
 
 func relWithPreSync(hooks ...corev1alpha1.LifecycleHookSpec) *corev1alpha1.Release {
@@ -145,7 +149,7 @@ var hookCluster = &corev1alpha1.Cluster{Name: "target"}
 
 func runPreSync(t *testing.T, c *Controller, rel *corev1alpha1.Release) hookPhaseResult {
 	t.Helper()
-	res, err := c.runHookPhase(context.Background(), rel, hookCluster, corev1alpha1.LifecycleHookPhasePreSync, hookRenderRef)
+	res, err := c.runHookPhase(ownedCtx(), rel, hookCluster, corev1alpha1.LifecycleHookPhasePreSync, hookRenderRef)
 	if err != nil {
 		t.Fatalf("runHookPhase: %v", err)
 	}

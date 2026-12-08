@@ -151,21 +151,33 @@ func (o *Options) Run(ctx context.Context) error {
 	}
 
 	// kube is used to resolve referenced Secrets/ConfigMaps (e.g. kubeconfigs)
-	// from the cluster convoy runs in, and to maintain sharding leases.
+	// from the cluster convoy runs in. The sharding leases use their own client.
 	kube, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return err
 	}
 
 	// Sharding: partition work by target cluster across replicas via leases.
-	coord := sharding.NewCoordinator(kube, sharding.Config{
+	shardingCfg := sharding.Config{
 		Component:     shardingComponent,
 		ReplicaID:     resolveReplicaID(o.ReplicaID),
 		Namespace:     resolveLeaseNamespace(o.LeaseNamespace),
 		Shards:        o.Shards,
 		LeaseDuration: o.LeaseDuration,
 		RenewInterval: o.RenewInterval,
-	})
+	}
+	if err := shardingCfg.Validate(); err != nil {
+		return fmt.Errorf("sharding: %w", err)
+	}
+	// A separate client, so that the leases do not share the rate limit of the other
+	// requests and every renewal of a tick fits in it.
+	leaseCfg := rest.CopyConfig(cfg)
+	leaseCfg.QPS, leaseCfg.Burst = sharding.ClientRateLimits(shardingCfg)
+	leaseKube, err := kubernetes.NewForConfig(leaseCfg)
+	if err != nil {
+		return err
+	}
+	coord := sharding.NewCoordinator(leaseKube, shardingCfg)
 	sharder := coord.Sharder()
 	// owns reports whether this replica owns the shard for a namespace/name. For
 	// Cluster and source objects that identity is their own key; for a Release it
@@ -326,12 +338,9 @@ func (o *Options) Run(ctx context.Context) error {
 		// Re-point the shard-scoped caches to the newly-owned shards first, so the
 		// enqueue below (and subsequent reconciles) read the correct cache.
 		//
-		// This runs inline on the coordinator's tick goroutine and blocks on the new
-		// informers' cache sync, so it delays the next member-lease renewal by the
-		// sync duration. Acceptable because ownership changes are rare (a replica
-		// joining/leaving) and the delay is bounded well under the lease-duration
-		// slack; a wedged apiserver here would stall renewal, but it would equally
-		// stall all reconciliation, and the compute-time gate keeps correctness.
+		// This blocks on the new informers' cache sync, with no time limit. It runs
+		// in the coordinator's callback goroutine, not in its renewal loop, so a slow
+		// sync delays the re-drive, never a lease renewal.
 		if err := scoped.Rebuild(ctx, coord.OwnedShards()); err != nil {
 			klog.ErrorS(err, "rebuilding shard-scoped informers on ownership change")
 		}
@@ -352,9 +361,9 @@ func (o *Options) Run(ctx context.Context) error {
 	coord.Prime(ctx)
 
 	// Build the shard-scoped informers for the owned shards and wait for their
-	// caches to sync. Prime's OnChange above may already have built them; Rebuild
-	// is a no-op when the selector is unchanged, and this call also covers the
-	// zero-owned edge case (where Prime fires no change). It syncs the Release,
+	// caches to sync. Prime's OnChange runs only once the coordinator runs, so the
+	// caches are built here; that later Rebuild is a no-op when the selector is
+	// unchanged. This call also covers the zero-owned case. It syncs the Release,
 	// Cluster, and ReleaseInventory caches together — including the RI cache the
 	// release controller reads during the delete/prune path (it watches Releases,
 	// not the RI, so nothing else waits for it), preventing an early delete from

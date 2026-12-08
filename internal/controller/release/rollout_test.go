@@ -95,8 +95,8 @@ func seedLastHealthy(t *testing.T, c *Controller, lhName string) {
 	if err != nil {
 		t.Fatalf("MarshalManifest: %v", err)
 	}
-	c.renderStore = renderstore.New(blobstore.NewMemory())
-	if err := c.renderStore.PutRender(context.Background(), "ns", "r1", lastHealthyRef, manifest); err != nil {
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
+	if err := renders(c).PutRender(context.Background(), "ns", "r1", lastHealthyRef, manifest); err != nil {
 		t.Fatalf("PutRender: %v", err)
 	}
 }
@@ -116,7 +116,7 @@ func TestVerdict_GatesOnAssessedRenderRefAndDeadline(t *testing.T) {
 	healthy := corev1alpha1.ResourceStateHealthy
 	newRef, oldRef := "sha256:new", "sha256:old"
 	seed := func(state *corev1alpha1.ResourceState, assessedRef string) {
-		_ = c.inventory.Put(ctx, "ns", "r1", []inventory.Ref{
+		_ = c.inventory.inner.Put(ctx, "ns", "r1", []inventory.Ref{
 			{Version: "v1", Kind: configMapKind, Name: "cm", State: state, AssessedRenderRef: assessedRef},
 		})
 	}
@@ -440,7 +440,7 @@ func TestRollout_RolledBackHoldsWhenLastHealthyUnloadable(t *testing.T) {
 	deployer := &fakeDeployer{}
 	c, client := newTestController(t, rel, reachableCluster(), readyCoordinator(), deployer)
 	// Store present but the last-healthy render is NOT seeded → GetRender fails.
-	c.renderStore = renderstore.New(blobstore.NewMemory())
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
 	setVerdict(c, renderVerdictPending)
 
 	if err := c.syncHandler(context.Background(), "ns/r1"); err == nil {
@@ -595,7 +595,7 @@ func TestRollout_OnReleaseFailureIgnoresWaveFailure(t *testing.T) {
 	rel, coord := waveTimeoutRelease(t, corev1alpha1.RollbackPolicyOnReleaseFailure)
 	deployer := &fakeDeployer{}
 	c, client := newTestController(t, rel, reachableCluster(), coord, deployer)
-	c.renderStore = renderstore.New(blobstore.NewMemory())
+	c.renderStore = &fencedRenders{renderstore.New(blobstore.NewMemory())}
 
 	if err := c.syncHandler(context.Background(), "ns/r1"); err != nil {
 		t.Fatalf("syncHandler: %v", err)

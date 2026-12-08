@@ -56,8 +56,8 @@ func newDeleteHookController(t *testing.T, keep bool, lc *corev1alpha1.ReleaseLi
 	c, client := newTestController(t, rel, reachableCluster(), readyCoordinator(), deployer)
 	fr := &fakeHookRunner{resolveNS: appName}
 	fs := &fakeHookStore{resources: []inventory.Ref{cmRef("cm")}}
-	c.hookRunner = fr
-	c.inventory = fs
+	c.hookRunner = &fencedHooks{fr}
+	c.inventory = fencedInventory{fs}
 	return c, client, deployer, fr, fs
 }
 

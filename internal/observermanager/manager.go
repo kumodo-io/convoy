@@ -152,7 +152,7 @@ func (o *Options) Run(ctx context.Context) error {
 
 	// Sharding: partition Releases by target cluster across observer replicas via
 	// leases, independently of the controller-manager.
-	coord := sharding.NewCoordinator(kube, sharding.Config{
+	shardingCfg := sharding.Config{
 		Component:     shardingComponent,
 		ReplicaID:     resolveReplicaID(o.ReplicaID),
 		Namespace:     resolveLeaseNamespace(o.LeaseNamespace),
@@ -160,7 +160,19 @@ func (o *Options) Run(ctx context.Context) error {
 		LeaseDuration: o.LeaseDuration,
 		RenewInterval: o.RenewInterval,
 		Address:       resolveAdvertiseURL(o.AdvertiseURL, o.ServeAddr),
-	})
+	}
+	if err := shardingCfg.Validate(); err != nil {
+		return fmt.Errorf("sharding: %w", err)
+	}
+	// A separate client, so that the leases do not share the rate limit of the other
+	// requests and every renewal of a tick fits in it.
+	leaseCfg := rest.CopyConfig(cfg)
+	leaseCfg.QPS, leaseCfg.Burst = sharding.ClientRateLimits(shardingCfg)
+	leaseKube, err := kubernetes.NewForConfig(leaseCfg)
+	if err != nil {
+		return err
+	}
+	coord := sharding.NewCoordinator(leaseKube, shardingCfg)
 	sharder := coord.Sharder()
 	owns := func(namespace, name string) bool { return coord.Owns(sharder.Shard(namespace, name)) }
 
@@ -274,10 +286,8 @@ func (o *Options) Run(ctx context.Context) error {
 	// both loops (informer ADDs cover the initial set; this handles rebalances).
 	coord.OnChange(func() {
 		// Re-point the shard-scoped caches to the newly-owned shards before enqueuing.
-		// Runs inline on the coordinator's tick goroutine and blocks on the cache
-		// sync, so it delays the next lease renewal by the sync duration — acceptable
-		// because ownership changes are rare and the delay is bounded under the lease
-		// slack (see the controller-manager for the full rationale).
+		// This blocks on the cache sync in the coordinator's callback goroutine, so a
+		// slow sync never delays a lease renewal (see the controller-manager).
 		if err := scoped.Rebuild(ctx, coord.OwnedShards()); err != nil {
 			klog.ErrorS(err, "rebuilding shard-scoped informers on ownership change")
 		}
@@ -291,9 +301,10 @@ func (o *Options) Run(ctx context.Context) error {
 	coord.Prime(ctx)
 
 	// Build the shard-scoped informers for the owned shards and sync their caches
-	// (a no-op if Prime's OnChange already built them; also covers the zero-owned
-	// case). The observer reads the Cluster and (below) source caches during each
-	// drift pass, so these must be synced before reconciling.
+	// here: Prime's OnChange runs only once the coordinator runs, and its Rebuild is
+	// then a no-op. This also covers the zero-owned case. The observer reads the
+	// Cluster and (below) source caches during each drift pass, so these must be
+	// synced before reconciling.
 	if err := scoped.Rebuild(ctx, coord.OwnedShards()); err != nil {
 		return err
 	}
