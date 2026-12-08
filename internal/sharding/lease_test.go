@@ -357,3 +357,102 @@ func TestCoordinator_RenewsOwnedShardsFirst(t *testing.T) {
 		t.Errorf("last renewal at action %d, first claim at action %d, want every renewal before the claims", lastRenew, firstClaim)
 	}
 }
+
+// pendingNotices reports whether an OnChange run is pending, and clears it.
+func pendingNotices(c *Coordinator) int {
+	select {
+	case <-c.changed:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// slowLease makes a request of the given verb on the named lease take d of test time.
+func slowLease(client *fake.Clientset, clk *testClock, verb, name string, d time.Duration) {
+	client.PrependReactor(verb, "leases", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		var got string
+		switch a := a.(type) {
+		case clienttesting.GetAction:
+			got = a.GetName()
+		case clienttesting.UpdateAction:
+			got = a.GetObject().(*coordinationv1.Lease).Name
+		}
+		if got == name {
+			clk.advance(d)
+		}
+		return false, nil, nil
+	})
+}
+
+func TestCoordinator_NotifiesWhenAShardExpiresDuringASlowRenewal(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
+	ctx := context.Background()
+	c := newTestCoordinator(client, clk, "r1", 1)
+	c.tick(ctx)
+	pendingNotices(c)
+
+	clk.advance(24 * time.Second)
+	slowLease(client, clk, "update", c.shardLeaseName(0), 2*time.Second) // succeeds 1s after the end of the validity
+	c.tick(ctx)
+	if n := pendingNotices(c); n != 1 {
+		t.Errorf("notices = %d, want 1 (the shard was not owned for 1s, so its reconciles must run again)", n)
+	}
+}
+
+func TestCoordinator_NotifiesWhenAnExpiredShardIsDropped(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
+	ctx := context.Background()
+	c := newTestCoordinator(client, clk, "r1", 1)
+	c.tick(ctx)
+	pendingNotices(c)
+	failLeaseWrites(client, errors.New("connection refused"), c.shardLeaseName(0))
+
+	clk.advance(26 * time.Second)
+	if c.Owns(0) {
+		t.Fatal("shard 0 owned after its validity")
+	}
+	c.tick(ctx)
+	if n := pendingNotices(c); n != 1 {
+		t.Errorf("notices = %d, want 1 (the shard-scoped caches must drop the shard)", n)
+	}
+}
+
+func TestCoordinator_NotifiesOnceForAShardKeptUntilItsValidity(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
+	ctx := context.Background()
+	c := newTestCoordinator(client, clk, "r1", 2)
+	c.tick(ctx)
+	if err := client.CoordinationV1().Leases(testLeaseNamespace).Delete(ctx, c.shardLeaseName(1), metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("deleting shard 1 lease: %v", err)
+	}
+	c.setOwned(map[int]time.Time{0: c.ownedSnapshot()[0]}) // r1 holds shard 0 only
+	pendingNotices(c)
+	failLeaseWrites(client, errors.New("connection refused"), c.shardLeaseName(0))
+
+	// Shard 1 is held by a live r2 without a member lease, and reading it is slow: the
+	// tick keeps shard 0 after its failed renewal, then passes its validity.
+	clk.advance(24 * time.Second)
+	other := &coordinationv1.Lease{
+		Name: c.shardLeaseName(1), Namespace: testLeaseNamespace,
+		Spec: coordinationv1.LeaseSpec{
+			HolderIdentity: new("r2"), LeaseDurationSeconds: new(int32(30)),
+			RenewTime: new(metav1.NewMicroTime(clk.now())),
+		},
+	}
+	if _, err := client.CoordinationV1().Leases(testLeaseNamespace).Create(ctx, other, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating shard 1 lease: %v", err)
+	}
+	slowLease(client, clk, "get", c.shardLeaseName(1), 2*time.Second)
+	c.tick(ctx)
+	notices := pendingNotices(c)
+	clk.advance(10 * time.Second)
+	c.tick(ctx) // drops shard 0
+	notices += pendingNotices(c)
+	if notices != 1 {
+		t.Errorf("notices = %d over both ticks, want 1 (the drop)", notices)
+	}
+}
