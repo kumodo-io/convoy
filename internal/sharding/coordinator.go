@@ -19,6 +19,7 @@ package sharding
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -68,7 +69,9 @@ type Ownership interface {
 	Owns(shard int) bool
 	// OwnedShards returns the currently-owned shard indices (ascending).
 	OwnedShards() []int
-	// OnChange registers a callback fired whenever the owned set changes.
+	// OnChange registers a callback fired after the owned set changes. Callbacks
+	// run one at a time in their own goroutine, so a slow callback never delays a
+	// lease renewal. Changes that arrive during a run cause one more run.
 	// Callbacks must be registered before Run.
 	OnChange(fn func())
 }
@@ -95,7 +98,59 @@ type Config struct {
 
 // Validate checks that the lease timing keeps a renewed shard owned until the next
 // renewal. Zero durations take the defaults of NewCoordinator.
-func (cfg Config) Validate() error { return nil }
+func (cfg Config) Validate() error {
+	cfg = cfg.withDefaults()
+	lease := cfg.leaseDuration()
+	if lease < time.Second {
+		return fmt.Errorf("lease duration %s: must be at least 1s", cfg.LeaseDuration)
+	}
+	// The next renewal of a shard comes at most one renew interval plus one tick (also
+	// at most one renew interval) after the last one.
+	if limit := 2*cfg.RenewInterval + cfg.validityMargin(); lease <= limit {
+		return fmt.Errorf("lease duration %s: must be more than %s (2.5 renew intervals of %s) in whole seconds", cfg.LeaseDuration, limit, cfg.RenewInterval)
+	}
+	return nil
+}
+
+func (cfg Config) withDefaults() Config {
+	if cfg.Shards < 1 {
+		cfg.Shards = 1
+	}
+	if cfg.LeaseDuration <= 0 {
+		cfg.LeaseDuration = 30 * time.Second
+	}
+	if cfg.RenewInterval <= 0 {
+		cfg.RenewInterval = 10 * time.Second
+	}
+	return cfg
+}
+
+// leaseSeconds is the lease duration as the lease stores it: whole seconds.
+func (cfg Config) leaseSeconds() int32 {
+	return int32(cfg.LeaseDuration / time.Second)
+}
+
+func (cfg Config) leaseDuration() time.Duration {
+	return time.Duration(cfg.leaseSeconds()) * time.Second
+}
+
+// validityMargin ends local ownership before another replica can take the shard,
+// for clock skew between replicas and work that started before the end.
+func (cfg Config) validityMargin() time.Duration {
+	return cfg.RenewInterval / 2
+}
+
+// leaseResult is the outcome of a shard lease acquire or renewal.
+type leaseResult int
+
+const (
+	// leaseHeld: this replica holds the lease, renewed now.
+	leaseHeld leaseResult = iota
+	// leaseLost: another replica holds the lease, or changed it first.
+	leaseLost
+	// leaseUnknown: the request failed, so the state of the lease is not known.
+	leaseUnknown
+)
 
 // Coordinator maintains the local replica's shard ownership via Kubernetes
 // Leases: a heartbeated member lease establishes live membership, and shard
@@ -106,28 +161,27 @@ type Coordinator struct {
 	sharder Sharder
 	now     func() time.Time
 
-	mu       sync.RWMutex
-	owned    map[int]bool
+	mu sync.RWMutex
+	// owned maps each owned shard to the end of its local validity: its last renewal
+	// plus the lease duration, less validityMargin. Owns checks it, so a shard stops
+	// being owned in time also when the renewals fail or a tick hangs.
+	owned    map[int]time.Time
 	onChange []func()
+	// changed has room for one pending change, so changes during a callback run
+	// cause one more run.
+	changed chan struct{}
 }
 
 // NewCoordinator builds a Coordinator. It does not start the loop; call Run.
 func NewCoordinator(client kubernetes.Interface, cfg Config) *Coordinator {
-	if cfg.Shards < 1 {
-		cfg.Shards = 1
-	}
-	if cfg.LeaseDuration <= 0 {
-		cfg.LeaseDuration = 30 * time.Second
-	}
-	if cfg.RenewInterval <= 0 {
-		cfg.RenewInterval = 10 * time.Second
-	}
+	cfg = cfg.withDefaults()
 	return &Coordinator{
 		client:  client,
 		cfg:     cfg,
 		sharder: NewSharder(cfg.Shards),
 		now:     time.Now,
-		owned:   make(map[int]bool),
+		owned:   make(map[int]time.Time),
+		changed: make(chan struct{}, 1),
 	}
 }
 
@@ -141,16 +195,20 @@ func (c *Coordinator) Sharder() Sharder {
 func (c *Coordinator) Owns(shard int) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.owned[shard]
+	until, ok := c.owned[shard]
+	return ok && c.now().Before(until)
 }
 
 // OwnedShards implements Ownership.
 func (c *Coordinator) OwnedShards() []int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	now := c.now()
 	out := make([]int, 0, len(c.owned))
-	for s := range c.owned {
-		out = append(out, s)
+	for s, until := range c.owned {
+		if now.Before(until) {
+			out = append(out, s)
+		}
 	}
 	sort.Ints(out)
 	return out
@@ -176,6 +234,7 @@ func (c *Coordinator) Run(ctx context.Context) error {
 	klog.InfoS("starting sharding coordinator", "component", c.cfg.Component,
 		"replicaID", c.cfg.ReplicaID, "shards", c.cfg.Shards)
 
+	go c.runCallbacks(ctx)
 	c.tick(ctx)
 
 	ticker := time.NewTicker(c.cfg.RenewInterval)
@@ -195,52 +254,110 @@ func (c *Coordinator) Run(ctx context.Context) error {
 // tick renews the member lease, recomputes desired shards from live membership,
 // and acquires/releases shard leases to match.
 func (c *Coordinator) tick(ctx context.Context) {
+	// A hung API call must not hold the renewals past the validity of the shards.
+	ctx, cancel := context.WithTimeout(ctx, c.cfg.RenewInterval)
+	defer cancel()
+
 	if err := c.renewMemberLease(ctx); err != nil {
 		klog.ErrorS(err, "renewing member lease", "component", c.cfg.Component)
 	}
 
+	prev := c.ownedSnapshot()
+	newOwned := make(map[int]time.Time, len(prev))
 	members, err := c.liveMembers(ctx)
 	if err != nil {
-		klog.ErrorS(err, "listing members", "component", c.cfg.Component)
+		// Renewing needs no membership, so a failed list does not cost the owned
+		// shards. Without membership there is no rebalancing.
+		klog.ErrorS(err, "listing members: renewing the owned shards only, rebalancing stopped", "component", c.cfg.Component)
+		for _, shard := range sortedKeys(prev) {
+			c.renewOwned(ctx, shard, prev[shard], newOwned)
+		}
+		c.setOwned(newOwned)
 		return
 	}
 	myIndex := indexOf(members, c.cfg.ReplicaID)
 	desired := desiredShards(myIndex, len(members), c.cfg.Shards)
 
-	newOwned := make(map[int]bool, len(desired))
+	// Renew the owned shards before the claims: if the tick times out, it loses a
+	// claim, not an owned shard.
 	for i := 0; i < c.cfg.Shards; i++ {
+		if until, ok := prev[i]; ok && desired[i] {
+			c.renewOwned(ctx, i, until, newOwned)
+		}
+	}
+	for i := 0; i < c.cfg.Shards; i++ {
+		_, owned := prev[i]
 		switch {
-		case desired[i]:
-			if c.acquireOrRenew(ctx, i) {
-				newOwned[i] = true
+		case desired[i] && !owned:
+			if res, until := c.acquireOrRenew(ctx, i); res == leaseHeld {
+				newOwned[i] = until
 			}
-		case c.Owns(i):
+		case !desired[i] && owned:
+			// Dropped also when the release fails: the shard now belongs to another replica.
 			c.release(ctx, i)
 		}
 	}
 	c.setOwned(newOwned)
 }
 
+// renewOwned renews an owned shard into newOwned. After a failed request the lease is
+// probably still this replica's, so the shard stays owned until its validity ends.
+func (c *Coordinator) renewOwned(ctx context.Context, shard int, until time.Time, newOwned map[int]time.Time) {
+	switch res, next := c.acquireOrRenew(ctx, shard); res {
+	case leaseHeld:
+		newOwned[shard] = next
+	case leaseUnknown:
+		if c.now().Before(until) {
+			newOwned[shard] = until
+		}
+	case leaseLost:
+	}
+}
+
+func (c *Coordinator) ownedSnapshot() map[int]time.Time {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make(map[int]time.Time, len(c.owned))
+	maps.Copy(out, c.owned)
+	return out
+}
+
 // notify asks runCallbacks for one more run of the OnChange callbacks.
-func (c *Coordinator) notify() {}
+func (c *Coordinator) notify() {
+	select {
+	case c.changed <- struct{}{}:
+	default: // a run is already pending
+	}
+}
 
 // runCallbacks runs the OnChange callbacks after each ownership change until ctx
 // is done.
-func (c *Coordinator) runCallbacks(ctx context.Context) {}
+func (c *Coordinator) runCallbacks(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.changed:
+			c.mu.RLock()
+			callbacks := c.onChange
+			c.mu.RUnlock()
+			for _, fn := range callbacks {
+				fn()
+			}
+		}
+	}
+}
 
-// setOwned swaps the owned set and fires OnChange callbacks if it changed.
-func (c *Coordinator) setOwned(newOwned map[int]bool) {
+// setOwned swaps the owned set and notifies the OnChange callbacks if it changed.
+func (c *Coordinator) setOwned(newOwned map[int]time.Time) {
 	c.mu.Lock()
-	changed := !equalIntSet(c.owned, newOwned)
+	changed := !sameKeys(c.owned, newOwned)
 	c.owned = newOwned
-	callbacks := c.onChange
 	c.mu.Unlock()
 	if changed {
 		klog.InfoS("shard ownership changed", "component", c.cfg.Component,
 			"replicaID", c.cfg.ReplicaID, "owned", sortedKeys(newOwned))
-		for _, fn := range callbacks {
-			fn()
-		}
+		c.notify()
 	}
 }
 
@@ -265,6 +382,7 @@ func (c *Coordinator) renewMemberLease(ctx context.Context) error {
 	}
 	lease.Spec.HolderIdentity = new(c.cfg.ReplicaID)
 	lease.Spec.RenewTime = &now
+	lease.Spec.LeaseDurationSeconds = new(c.cfg.leaseSeconds())
 	c.advertise(lease)
 	_, err = leases.Update(ctx, lease, metav1.UpdateOptions{})
 	return err
@@ -301,13 +419,13 @@ func (c *Coordinator) liveMembers(ctx context.Context) ([]string, error) {
 		if holder == freeHolder {
 			continue
 		}
-		if !c.expired(l.Spec.RenewTime) {
+		if !c.expired(&l) {
 			set[holder] = true
 			continue
 		}
 		// Stale for membership. If it's another replica's lease and far past its
 		// validity, reclaim it so dead replicas' member leases don't accumulate.
-		if holder != c.cfg.ReplicaID && c.memberGCEligible(l.Spec.RenewTime) {
+		if holder != c.cfg.ReplicaID && c.memberGCEligible(&l) {
 			c.deleteLease(ctx, l.Name)
 		}
 	}
@@ -320,48 +438,59 @@ func (c *Coordinator) liveMembers(ctx context.Context) ([]string, error) {
 }
 
 // acquireOrRenew acquires shard i (creating or taking over a free/expired lease)
-// or renews it if already held. It returns whether this replica holds it after.
-func (c *Coordinator) acquireOrRenew(ctx context.Context, shard int) bool {
+// or renews it if already held. When this replica holds the lease after, it also
+// returns the end of the local validity of the shard.
+func (c *Coordinator) acquireOrRenew(ctx context.Context, shard int) (leaseResult, time.Time) {
 	name := c.shardLeaseName(shard)
 	leases := c.client.CoordinationV1().Leases(c.cfg.Namespace)
-	now := metav1.NewMicroTime(c.now())
+	// The renew time written to the lease: another replica can take the shard only
+	// one lease duration after it.
+	start := c.now()
+	now := metav1.NewMicroTime(start)
+	until := start.Add(c.cfg.leaseDuration() - c.cfg.validityMargin())
 
 	lease, err := leases.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, cerr := leases.Create(ctx, c.newLease(name, roleShard, c.cfg.ReplicaID, now), metav1.CreateOptions{})
-		if cerr != nil {
-			if !apierrors.IsAlreadyExists(cerr) {
-				klog.ErrorS(cerr, "creating shard lease", "shard", shard)
-			}
-			return false // lost the create race; try next tick
+		switch {
+		case cerr == nil:
+			return leaseHeld, until
+		case apierrors.IsAlreadyExists(cerr):
+			return leaseLost, time.Time{} // lost the create race; try next tick
+		default:
+			klog.ErrorS(cerr, "creating shard lease", "shard", shard)
+			return leaseUnknown, time.Time{}
 		}
-		return true
 	}
 	if err != nil {
 		klog.ErrorS(err, "getting shard lease", "shard", shard)
-		return false
+		return leaseUnknown, time.Time{}
 	}
 
 	holder := deref(lease.Spec.HolderIdentity)
 	switch {
 	case holder == c.cfg.ReplicaID:
 		lease.Spec.RenewTime = &now
-	case holder == freeHolder || c.expired(lease.Spec.RenewTime):
+	case holder == freeHolder || c.expired(lease):
 		lease.Spec.HolderIdentity = new(c.cfg.ReplicaID)
 		lease.Spec.AcquireTime = &now
 		lease.Spec.RenewTime = &now
 		lease.Spec.LeaseTransitions = new(deref(lease.Spec.LeaseTransitions) + 1)
 	default:
-		return false // held by a live replica
+		return leaseLost, time.Time{} // held by a live replica
 	}
+	// Other replicas measure the lease by this value, not by their own flag.
+	lease.Spec.LeaseDurationSeconds = new(c.cfg.leaseSeconds())
 
 	if _, uerr := leases.Update(ctx, lease, metav1.UpdateOptions{}); uerr != nil {
-		if !apierrors.IsConflict(uerr) {
-			klog.ErrorS(uerr, "updating shard lease", "shard", shard)
+		if apierrors.IsConflict(uerr) {
+			// Only a claimant changes another replica's shard lease, so the shard is gone.
+			return leaseLost, time.Time{}
 		}
-		return false // conflict: someone else won; try next tick
+		klog.ErrorS(uerr, "updating shard lease", "shard", shard)
+		return leaseUnknown, time.Time{}
 	}
-	return true
+	return leaseHeld, until
 }
 
 // release frees shard i if this replica holds it, so another replica can take
@@ -389,13 +518,13 @@ func (c *Coordinator) release(ctx context.Context, shard int) {
 func (c *Coordinator) releaseAll() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for _, shard := range c.OwnedShards() {
+	for _, shard := range sortedKeys(c.ownedSnapshot()) {
 		c.release(ctx, shard)
 	}
 }
 
 func (c *Coordinator) newLease(name, role, holder string, now metav1.MicroTime) *coordinationv1.Lease {
-	dur := int32(c.cfg.LeaseDuration / time.Second)
+	dur := c.cfg.leaseSeconds()
 	return &coordinationv1.Lease{
 		Name:      name,
 		Namespace: c.cfg.Namespace,
@@ -412,22 +541,33 @@ func (c *Coordinator) newLease(name, role, holder string, now metav1.MicroTime) 
 	}
 }
 
-// expired reports whether a lease with the given renew time is past its
-// validity window (or has never been renewed).
-func (c *Coordinator) expired(renew *metav1.MicroTime) bool {
+// expired reports whether a lease is past its validity window (or has never been
+// renewed).
+func (c *Coordinator) expired(lease *coordinationv1.Lease) bool {
+	renew := lease.Spec.RenewTime
 	if renew == nil {
 		return true
 	}
-	return c.now().Sub(renew.Time) > c.cfg.LeaseDuration
+	return c.now().Sub(renew.Time) > c.leaseDurationOf(lease)
 }
 
 // memberGCEligible reports whether a member lease is stale enough to reclaim —
 // far beyond its validity, so only genuinely-dead replicas' leases are removed.
-func (c *Coordinator) memberGCEligible(renew *metav1.MicroTime) bool {
+func (c *Coordinator) memberGCEligible(lease *coordinationv1.Lease) bool {
+	renew := lease.Spec.RenewTime
 	if renew == nil {
 		return true
 	}
-	return c.now().Sub(renew.Time) > c.cfg.LeaseDuration*memberGCMultiplier
+	return c.now().Sub(renew.Time) > c.leaseDurationOf(lease)*memberGCMultiplier
+}
+
+// leaseDurationOf is the duration the holder wrote to the lease, so replicas with
+// different flags agree on when it expires. A lease without one takes the local flag.
+func (c *Coordinator) leaseDurationOf(lease *coordinationv1.Lease) time.Duration {
+	if d := lease.Spec.LeaseDurationSeconds; d != nil && *d > 0 {
+		return time.Duration(*d) * time.Second
+	}
+	return c.cfg.leaseDuration()
 }
 
 // deleteLease removes a lease by name, ignoring a not-found (already reclaimed by
@@ -490,19 +630,19 @@ func indexOf(sorted []string, v string) int {
 	return -1
 }
 
-func equalIntSet(a, b map[int]bool) bool {
+func sameKeys[V any](a, b map[int]V) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for k := range a {
-		if !b[k] {
+		if _, ok := b[k]; !ok {
 			return false
 		}
 	}
 	return true
 }
 
-func sortedKeys(m map[int]bool) []int {
+func sortedKeys[V any](m map[int]V) []int {
 	out := make([]int, 0, len(m))
 	for k := range m {
 		out = append(out, k)
