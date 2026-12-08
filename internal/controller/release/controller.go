@@ -105,6 +105,8 @@ type Controller struct {
 	failures *failureCounts
 	// staleVersions detects a cached Release that is older than the last status write.
 	staleVersions *staleVersions
+	// pendingWrites detects a cached Release that does not show the last status write.
+	pendingWrites *pendingWrites
 	// now is injectable for tests; defaults to metav1.Now.
 	now func() metav1.Time
 	// verdictFn returns the rollout verdict for a render (Healthy / Failed / Pending),
@@ -171,6 +173,7 @@ func NewController(
 		owns:               owns,
 		failures:           newFailureCounts(),
 		staleVersions:      newStaleVersions(),
+		pendingWrites:      newPendingWrites(),
 		now:                metav1.Now,
 	}
 	c.verdictFn = c.verdict
@@ -192,6 +195,9 @@ func NewController(
 	utilruntime.Must(c.WatchInformer(informer.Informer()))
 	return c
 }
+
+// observeRelease forgets the pending write of a Release when the cache shows it.
+func (c *Controller) observeRelease(obj any) {}
 
 // clusterKeyOf returns the namespace/name of the cluster a Release targets — the
 // Release's shard key.
