@@ -43,6 +43,8 @@ func withSyncWave(rel *Release, ws ReleaseWaveStrategySpec) *Release {
 	return rel
 }
 
+const notUsedWithApplied = "not used with strategy waitForApplied"
+
 func duration(d time.Duration) *metav1.Duration { return &metav1.Duration{Duration: d} }
 
 func TestValidateRelease_WaveTimeout(t *testing.T) {
@@ -88,11 +90,21 @@ func TestReleaseWarnings_UnusedWaveTimeout(t *testing.T) {
 		name     string
 		strategy ReleaseWaveStrategy
 		timeout  *metav1.Duration
-		want     string
+		// want and wantMutation are the warnings for spec.syncPolicy.waveStrategy and
+		// for a syncWave mutation.
+		want, wantMutation string
 	}{
-		{name: "waitForHealthy", strategy: ReleaseWaveStrategyWaitForHealthy, timeout: duration(time.Minute), want: "not used with strategy waitForHealthy"},
-		{name: "waitForApplied", strategy: ReleaseWaveStrategyWaitForApplied, timeout: duration(time.Minute), want: "not used with strategy waitForApplied"},
-		{name: "default strategy", timeout: duration(time.Minute), want: "not used with strategy waitForApplied"},
+		{
+			name: "waitForHealthy", strategy: ReleaseWaveStrategyWaitForHealthy, timeout: duration(time.Minute),
+			want: "not used with strategy waitForHealthy", wantMutation: "not used with strategy waitForHealthy",
+		},
+		{
+			name: "waitForApplied", strategy: ReleaseWaveStrategyWaitForApplied, timeout: duration(time.Minute),
+			want: notUsedWithApplied, wantMutation: notUsedWithApplied,
+		},
+		// A mutation without a strategy keeps the sync-strategy of the object, which
+		// can use the timeout.
+		{name: "no strategy", timeout: duration(time.Minute), want: notUsedWithApplied},
 		{name: "waitForHealthyWithTimeout", strategy: ReleaseWaveStrategyWaitForHealthyWithTimeout, timeout: duration(time.Minute)},
 		{name: "no timeout", strategy: ReleaseWaveStrategyWaitForHealthy},
 	}
@@ -105,8 +117,8 @@ func TestReleaseWarnings_UnusedWaveTimeout(t *testing.T) {
 			assertWarning(t, ReleaseWarnings(rel), "spec.syncPolicy.waveStrategy.timeout", tt.want)
 
 			mutated := withSyncWave(validRelease(), ws)
-			assertWarning(t, ReleaseWarnings(mutated), "mutations[0].waveStrategy.timeout", tt.want)
-			assertWarning(t, ReleaseMutationWarnings(mutated), "mutations[0].waveStrategy.timeout", tt.want)
+			assertWarning(t, ReleaseWarnings(mutated), "mutations[0].waveStrategy.timeout", tt.wantMutation)
+			assertWarning(t, ReleaseMutationWarnings(mutated), "mutations[0].waveStrategy.timeout", tt.wantMutation)
 		})
 	}
 }
