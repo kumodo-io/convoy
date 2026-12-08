@@ -22,6 +22,7 @@ package base
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -35,6 +36,14 @@ import (
 
 // ReconcileFunc reconciles the object identified by a namespace/name key.
 type ReconcileFunc func(ctx context.Context, key string) error
+
+// ErrSkippedReconciliation is the ReconcileFunc result for a key whose cached object
+// is older than the last write of the controller. The harness queues the key again
+// after staleRequeueDelay. It keeps the failure count, so the backoff continues.
+var ErrSkippedReconciliation = errors.New("reconciliation skipped: stale cache")
+
+// staleRequeueDelay is short because a retry of a skipped key only reads the cache.
+const staleRequeueDelay = 100 * time.Millisecond
 
 // Controller drives a rate-limited work queue: it enqueues namespace/name keys
 // from one or more informers and invokes a ReconcileFunc for each, retrying
@@ -245,7 +254,13 @@ func (c *Controller) processNextItem(ctx context.Context) bool {
 	}
 	defer c.queue.Done(key)
 
-	if err := c.reconcile(ctx, key); err != nil {
+	err := c.reconcile(ctx, key)
+	if errors.Is(err, ErrSkippedReconciliation) {
+		// No Forget: the skip can replace the retry of a failure, so its backoff must continue.
+		c.queue.AddAfter(key, staleRequeueDelay)
+		return true
+	}
+	if err != nil {
 		c.queue.AddRateLimited(key)
 		utilruntime.HandleError(fmt.Errorf("%s: syncing %q: %w", c.name, key, err))
 		return true

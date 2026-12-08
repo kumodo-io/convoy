@@ -103,6 +103,8 @@ type Controller struct {
 	// failures tracks consecutive transient reconcile failures per Release, to
 	// drive per-Release retry backoff. In-memory; reset on a terminal outcome.
 	failures *failureCounts
+	// pendingWrites detects a cached Release that does not show the last status write.
+	pendingWrites *pendingWrites
 	// now is injectable for tests; defaults to metav1.Now.
 	now func() metav1.Time
 	// verdictFn returns the rollout verdict for a render (Healthy / Failed / Pending),
@@ -168,6 +170,7 @@ func NewController(
 		releasesForCluster: releasesForCluster,
 		owns:               owns,
 		failures:           newFailureCounts(),
+		pendingWrites:      newPendingWrites(),
 		now:                metav1.Now,
 	}
 	c.verdictFn = c.verdict
@@ -187,7 +190,39 @@ func NewController(
 			return c.owns(c.clusterKeyOf(rel))
 		}))
 	utilruntime.Must(c.WatchInformer(informer.Informer()))
+	_, err := informer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    c.observeRelease,
+		UpdateFunc: func(_, obj any) { c.observeRelease(obj) },
+	})
+	utilruntime.Must(err)
 	return c
+}
+
+// observeRelease forgets the pending write of a Release when the cache shows it.
+func (c *Controller) observeRelease(obj any) {
+	rel, ok := obj.(*corev1alpha1.Release)
+	if !ok {
+		return
+	}
+	key, err := cache.MetaNamespaceKeyFunc(rel)
+	if err != nil {
+		return
+	}
+	c.pendingWrites.observed(key, rel.ResourceVersion)
+}
+
+// recordWrite makes reconciles of key wait until the cache shows the status write rv.
+// The informer can deliver the event before the record, so recordWrite also checks the
+// cache.
+func (c *Controller) recordWrite(key, rv string) {
+	c.pendingWrites.record(key, rv, c.now().Time)
+	namespace, name, err := cache.SplitMetaNamespaceKey(key)
+	if err != nil {
+		return
+	}
+	if cached, err := c.releaseLister.Releases(namespace).Get(name); err == nil {
+		c.pendingWrites.observed(key, cached.ResourceVersion)
+	}
 }
 
 // clusterKeyOf returns the namespace/name of the cluster a Release targets — the
@@ -205,6 +240,7 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 
 	rel, err := c.releaseLister.Releases(namespace).Get(name)
 	if apierrors.IsNotFound(err) {
+		c.pendingWrites.forget(key)
 		return nil // deleted; nothing to do
 	}
 	if err != nil {
@@ -214,8 +250,15 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 	// Sharding gate: another replica owns this Release's target-cluster shard.
 	// Skip everything (including finalization — the owner handles it).
 	if c.owns != nil && !c.owns(c.clusterKeyOf(rel)) {
+		c.pendingWrites.forget(key)
 		return nil
 	}
+
+	if c.pendingWrites.pending(key, c.now().Time) {
+		klog.V(4).InfoS("skipping release: the cache does not show the last status write", "release", key, "resourceVersion", rel.ResourceVersion)
+		return base.ErrSkippedReconciliation
+	}
+	listedVersion := rel.ResourceVersion
 
 	// finalize Release on deletion according to deletion policy
 	if !rel.DeletionTimestamp.IsZero() {
@@ -280,8 +323,12 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 		if err != nil {
 			return fmt.Errorf("building status apply: %w", err)
 		}
-		if _, err := c.client.CoreV1alpha1().Releases(namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true}); err != nil {
+		updated, err := c.client.CoreV1alpha1().Releases(namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true})
+		if err != nil {
 			return fmt.Errorf("applying status: %w", err)
+		}
+		if updated.ResourceVersion != listedVersion {
+			c.recordWrite(key, updated.ResourceVersion)
 		}
 		klog.V(4).InfoS("applied release status", "release", key, "applied", outcome.ready, "reason", outcome.reason)
 	}
@@ -599,7 +646,7 @@ func (c *Controller) finalize(ctx context.Context, key string, rel *corev1alpha1
 			return fmt.Errorf("finalizing %s/%s: %w", rel.Namespace, rel.Name, err)
 		}
 		if blocked != "" {
-			if err := c.applyDeletionBlocked(ctx, rel, blocked); err != nil {
+			if err := c.applyDeletionBlocked(ctx, key, rel, blocked); err != nil {
 				return err
 			}
 			c.EnqueueAfter(key, deletionBlockedRequeue)
@@ -693,7 +740,7 @@ func (c *Controller) pruneRefs(ctx context.Context, cluster *corev1alpha1.Cluste
 
 // applyDeletionBlocked reports why the Release waits for deletion. It applies the
 // whole owned status: an apply that leaves out a field this manager owns removes it.
-func (c *Controller) applyDeletionBlocked(ctx context.Context, rel *corev1alpha1.Release, message string) error {
+func (c *Controller) applyDeletionBlocked(ctx context.Context, key string, rel *corev1alpha1.Release, message string) error {
 	status := *rel.Status.DeepCopy()
 	apimeta.SetStatusCondition(&status.Conditions, metav1.Condition{
 		Type: conditionDeleted, Status: metav1.ConditionFalse, Reason: conditionReasonDeletionBlocked,
@@ -706,8 +753,12 @@ func (c *Controller) applyDeletionBlocked(ctx context.Context, rel *corev1alpha1
 	if err != nil {
 		return fmt.Errorf("building status apply: %w", err)
 	}
-	if _, err := c.client.CoreV1alpha1().Releases(rel.Namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true}); err != nil {
+	updated, err := c.client.CoreV1alpha1().Releases(rel.Namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true})
+	if err != nil {
 		return fmt.Errorf("applying status: %w", err)
+	}
+	if updated.ResourceVersion != rel.ResourceVersion {
+		c.recordWrite(key, updated.ResourceVersion)
 	}
 	return nil
 }

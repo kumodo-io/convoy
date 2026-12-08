@@ -19,9 +19,13 @@ package base
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 func TestProcessNextItem_ForgetsOnSuccess(t *testing.T) {
@@ -54,6 +58,52 @@ func TestProcessNextItem_RetriesOnError(t *testing.T) {
 	}
 	if n := c.queue.NumRequeues("ns/a"); n != 1 {
 		t.Errorf("NumRequeues = %d after error, want 1 (rate-limited retry)", n)
+	}
+}
+
+func captureHandledErrors(t *testing.T) *[]error {
+	t.Helper()
+	var got []error
+	prev := utilruntime.ErrorHandlers
+	utilruntime.ErrorHandlers = []utilruntime.ErrorHandler{
+		func(_ context.Context, err error, _ string, _ ...any) { got = append(got, err) },
+	}
+	t.Cleanup(func() { utilruntime.ErrorHandlers = prev })
+	return &got
+}
+
+func TestProcessNextItem_SkipRequeuesWithoutBackoffChange(t *testing.T) {
+	for _, prior := range []int{0, 1} {
+		t.Run(fmt.Sprintf("prior failures %d", prior), func(t *testing.T) {
+			handled := captureHandledErrors(t)
+			c := NewController("test", func(_ context.Context, _ string) error {
+				return fmt.Errorf("release ns/a: %w", ErrSkippedReconciliation)
+			})
+			for range prior {
+				c.queue.AddRateLimited("ns/a")
+			}
+			if prior == 0 {
+				c.queue.Add("ns/a")
+			}
+
+			if !c.processNextItem(context.Background()) {
+				t.Fatal("processNextItem returned false, want true")
+			}
+			if n := c.queue.NumRequeues("ns/a"); n != prior {
+				t.Errorf("NumRequeues = %d after skip, want %d (no Forget, no failure count)", n, prior)
+			}
+			if len(*handled) != 0 {
+				t.Errorf("handled errors = %v, want none (a skip is not an error)", *handled)
+			}
+			if n := c.queue.Len(); n != 0 {
+				t.Errorf("queue length = %d right after skip, want 0 (requeue is delayed)", n)
+			}
+			err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, 20*staleRequeueDelay, true,
+				func(context.Context) (bool, error) { return c.queue.Len() == 1, nil })
+			if err != nil {
+				t.Errorf("skipped key not queued again within %s", 20*staleRequeueDelay)
+			}
+		})
 	}
 }
 
