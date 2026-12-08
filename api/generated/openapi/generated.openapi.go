@@ -3939,6 +3939,13 @@ func schema_convoy_api_core_v1alpha1_ReleaseStatus(ref common.ReferenceCallback)
 							},
 						},
 					},
+					"wavesRenderRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "WavesRenderRef is the render that the Waves list describes. It can differ from LastAttempted, because a reconcile that stops before the sync keeps the list.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"reconciledAt": {
 						SchemaProps: spec.SchemaProps{
 							Description: "ReconciledAt is the time when the release was reconciled.",

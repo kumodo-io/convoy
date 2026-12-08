@@ -556,6 +556,7 @@ func TestSyncHandler_AdvancesWhenPredecessorHealthy(t *testing.T) {
 	coord := gatedCoordinator("    convoy.kumodo.io/sync-strategy: \"waitForHealthy\"\n")
 	render := renderRefFor(t, rel, coord)
 	rel.Status.LastAttempted = &corev1alpha1.ReleaseAttemptedRenderStatus{RenderRef: render}
+	rel.Status.WavesRenderRef = render
 	deployer := &fakeDeployer{}
 	c, client := newTestController(t, rel, reachableCluster(), coord, deployer)
 	// The observer marked wave 0's resource ("gate") Healthy on the ReleaseInventory;
@@ -611,6 +612,7 @@ func TestSyncHandler_HealthGateTimesOut(t *testing.T) {
 	rel.Status.Waves = []corev1alpha1.ResourceWaveStatus{{Number: 0, Applied: new(true), StartedAt: &past}}
 	coord := gatedCoordinator("    convoy.kumodo.io/sync-strategy: \"waitForHealthyWithTimeout\"\n    convoy.kumodo.io/sync-timeout: \"1ms\"\n")
 	rel.Status.LastAttempted = &corev1alpha1.ReleaseAttemptedRenderStatus{RenderRef: renderRefFor(t, rel, coord)}
+	rel.Status.WavesRenderRef = rel.Status.LastAttempted.RenderRef
 	deployer := &fakeDeployer{}
 	c, client := newTestController(t, rel, reachableCluster(), coord, deployer)
 
