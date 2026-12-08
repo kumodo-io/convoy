@@ -297,7 +297,9 @@ func (c *Controller) sync(ctx context.Context, key string) error {
 		return base.ErrSkippedReconciliation
 	}
 	listedVersion := rel.ResourceVersion
-	ctx = withOwnerCheck(ctx, func() error { return c.checkOwner(c.clusterKeyOf(rel)) })
+	// The check keeps the shard key of the start of the reconcile, not the variable rel.
+	clusterNamespace, clusterName := c.clusterKeyOf(rel)
+	ctx = withOwnerCheck(ctx, func() error { return c.checkOwner(clusterNamespace, clusterName) })
 
 	// finalize Release on deletion according to deletion policy
 	if !rel.DeletionTimestamp.IsZero() {
