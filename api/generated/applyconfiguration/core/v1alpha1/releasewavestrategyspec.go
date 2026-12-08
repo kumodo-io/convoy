@@ -32,7 +32,9 @@ type ReleaseWaveStrategySpecApplyConfiguration struct {
 	Strategy *corev1alpha1.ReleaseWaveStrategy `json:"strategy,omitempty"`
 	// Wave is the wave number.
 	Wave *int `json:"wave,omitempty"`
-	// Timeout is the timeout for the wave strategy. If not set, controller will wait indefinitely.
+	// Timeout is the time limit of the waitForHealthyWithTimeout strategy, and that
+	// strategy requires it. The other strategies do not use it: waitForHealthy waits
+	// without a time limit.
 	Timeout *v1.Duration `json:"timeout,omitempty"`
 }
 

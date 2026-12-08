@@ -49,8 +49,8 @@ func ClusterStrategyOf(rel *corev1alpha1.Release) corev1alpha1.ReleaseWaveStrate
 
 // ClusterWaveBound returns the bounded-wait timeout for a Release's cluster wave
 // and whether the wait is bounded at all. The wait is bounded only for
-// waitForHealthyWithTimeout with an explicit timeout set — matching the API
-// contract that an unset timeout waits indefinitely.
+// waitForHealthyWithTimeout. Validation requires its timeout, so the unbounded
+// result for a missing one only covers an object stored before that rule.
 func ClusterWaveBound(rel *corev1alpha1.Release) (time.Duration, bool) {
 	if ClusterStrategyOf(rel) != corev1alpha1.ReleaseWaveStrategyWaitForHealthyWithTimeout {
 		return 0, false
