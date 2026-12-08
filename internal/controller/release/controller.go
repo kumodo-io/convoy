@@ -208,6 +208,7 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 
 	rel, err := c.releaseLister.Releases(namespace).Get(name)
 	if apierrors.IsNotFound(err) {
+		c.staleVersions.forget(key)
 		return nil // deleted; nothing to do
 	}
 	if err != nil {
@@ -217,8 +218,15 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 	// Sharding gate: another replica owns this Release's target-cluster shard.
 	// Skip everything (including finalization — the owner handles it).
 	if c.owns != nil && !c.owns(c.clusterKeyOf(rel)) {
+		c.staleVersions.forget(key)
 		return nil
 	}
+
+	if c.staleVersions.stale(key, rel.ResourceVersion) {
+		klog.V(4).InfoS("skipping release older than the last status write", "release", key, "resourceVersion", rel.ResourceVersion)
+		return base.ErrSkippedReconciliation
+	}
+	listedVersion := rel.ResourceVersion
 
 	// finalize Release on deletion according to deletion policy
 	if !rel.DeletionTimestamp.IsZero() {
@@ -283,9 +291,12 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 		if err != nil {
 			return fmt.Errorf("building status apply: %w", err)
 		}
-		if _, err := c.client.CoreV1alpha1().Releases(namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true}); err != nil {
+		updated, err := c.client.CoreV1alpha1().Releases(namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true})
+		if err != nil {
 			return fmt.Errorf("applying status: %w", err)
 		}
+		// The finalizer update can also replace the cached version before this write.
+		c.staleVersions.record(key, updated.ResourceVersion, listedVersion, rel.ResourceVersion)
 		klog.V(4).InfoS("applied release status", "release", key, "applied", outcome.ready, "reason", outcome.reason)
 	}
 
@@ -602,7 +613,7 @@ func (c *Controller) finalize(ctx context.Context, key string, rel *corev1alpha1
 			return fmt.Errorf("finalizing %s/%s: %w", rel.Namespace, rel.Name, err)
 		}
 		if blocked != "" {
-			if err := c.applyDeletionBlocked(ctx, rel, blocked); err != nil {
+			if err := c.applyDeletionBlocked(ctx, key, rel, blocked); err != nil {
 				return err
 			}
 			c.EnqueueAfter(key, deletionBlockedRequeue)
@@ -696,7 +707,7 @@ func (c *Controller) pruneRefs(ctx context.Context, cluster *corev1alpha1.Cluste
 
 // applyDeletionBlocked reports why the Release waits for deletion. It applies the
 // whole owned status: an apply that leaves out a field this manager owns removes it.
-func (c *Controller) applyDeletionBlocked(ctx context.Context, rel *corev1alpha1.Release, message string) error {
+func (c *Controller) applyDeletionBlocked(ctx context.Context, key string, rel *corev1alpha1.Release, message string) error {
 	status := *rel.Status.DeepCopy()
 	apimeta.SetStatusCondition(&status.Conditions, metav1.Condition{
 		Type: conditionDeleted, Status: metav1.ConditionFalse, Reason: conditionReasonDeletionBlocked,
@@ -709,9 +720,11 @@ func (c *Controller) applyDeletionBlocked(ctx context.Context, rel *corev1alpha1
 	if err != nil {
 		return fmt.Errorf("building status apply: %w", err)
 	}
-	if _, err := c.client.CoreV1alpha1().Releases(rel.Namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true}); err != nil {
+	updated, err := c.client.CoreV1alpha1().Releases(rel.Namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true})
+	if err != nil {
 		return fmt.Errorf("applying status: %w", err)
 	}
+	c.staleVersions.record(key, updated.ResourceVersion, rel.ResourceVersion)
 	return nil
 }
 
