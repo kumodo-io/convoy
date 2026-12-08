@@ -557,6 +557,9 @@ func ownedStatusApplyConfig(rel *corev1alpha1.Release, s corev1alpha1.ReleaseSta
 		}
 		statusAC.WithWaves(waveAC)
 	}
+	if s.WavesRenderRef != "" {
+		statusAC.WithWavesRenderRef(s.WavesRenderRef)
+	}
 
 	return corev1alpha1ac.Release(rel.Name, rel.Namespace).WithStatus(statusAC), nil
 }

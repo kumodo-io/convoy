@@ -46,6 +46,9 @@ type ReleaseStatusApplyConfiguration struct {
 	// Each wave entry represents a group of resources applied together, with a state indicating
 	// whether they have been fully applied and healthy, are in progress, or have failed.
 	Waves []ResourceWaveStatusApplyConfiguration `json:"waves,omitempty"`
+	// WavesRenderRef is the render that the Waves list describes. It can differ from
+	// LastAttempted, because a reconcile that stops before the sync keeps the list.
+	WavesRenderRef *string `json:"wavesRenderRef,omitempty"`
 	// ReconciledAt is the time when the release was reconciled.
 	ReconciledAt *metav1.Time `json:"reconciledAt,omitempty"`
 	// HistoryTruncated is true if the release history is truncated.
@@ -141,6 +144,14 @@ func (b *ReleaseStatusApplyConfiguration) WithWaves(values ...*ResourceWaveStatu
 		}
 		b.Waves = append(b.Waves, *values[i])
 	}
+	return b
+}
+
+// WithWavesRenderRef sets the WavesRenderRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the WavesRenderRef field is set to the value of the last call.
+func (b *ReleaseStatusApplyConfiguration) WithWavesRenderRef(value string) *ReleaseStatusApplyConfiguration {
+	b.WavesRenderRef = &value
 	return b
 }
 

@@ -523,6 +523,7 @@ type ReleaseStatus struct {
 	LastAttempted           *ReleaseAttemptedRenderStatus
 	LastHealthy             *LastHealthy
 	Waves                   []ResourceWaveStatus
+	WavesRenderRef          string
 	ReconciledAt            *metav1.Time
 	HistoryTruncated        bool
 	Lifecycle               LifecycleStatus

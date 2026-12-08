@@ -950,6 +950,10 @@ type ReleaseStatus struct {
 	// +listMapKey=number
 	Waves []ResourceWaveStatus `json:"waves,omitempty"`
 
+	// WavesRenderRef is the render that the Waves list describes. It can differ from
+	// LastAttempted, because a reconcile that stops before the sync keeps the list.
+	WavesRenderRef string `json:"wavesRenderRef,omitempty"`
+
 	// ReconciledAt is the time when the release was reconciled.
 	ReconciledAt *metav1.Time `json:"reconciledAt,omitempty"`
 
