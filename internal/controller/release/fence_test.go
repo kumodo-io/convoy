@@ -97,7 +97,7 @@ func TestFence_ShardLostBeforeStatusWrite(t *testing.T) {
 	owned := true
 	c, client := newTestController(t, rel, reachableCluster(), readyCoordinator(), &fakeDeployer{})
 	c.owns = ownedWhile(&owned)
-	c.inventory = &lastPutLoser{Store: c.inventory, at: 2, owned: &owned} // the final Put of a one-wave sync
+	c.inventory = fencedInventory{&lastPutLoser{Store: c.inventory.Store, at: 2, owned: &owned}} // the final Put of a one-wave sync
 
 	if err := c.syncHandler(context.Background(), "ns/r1"); err != nil {
 		t.Fatalf("syncHandler = %v, want nil", err)
@@ -134,4 +134,9 @@ func TestCheckOwner(t *testing.T) {
 	if err := c.checkOwner("ns", dummyCluster); !errors.Is(err, errNotOwned) {
 		t.Errorf("checkOwner on a foreign shard = %v, want errNotOwned", err)
 	}
+}
+
+// ownedCtx is the context of a test that calls a write path without syncHandler.
+func ownedCtx() context.Context {
+	return withOwnerCheck(context.Background(), func() error { return nil })
 }

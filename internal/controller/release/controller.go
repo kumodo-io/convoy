@@ -84,18 +84,18 @@ type ReleasesForClusterFunc func(clusterNamespace, clusterName string) ([]*corev
 // to the target cluster → record status.
 type Controller struct {
 	*base.Controller
-	client        clientset.Interface
+	releases      releaseWriter
 	releaseLister corelisters.ReleaseLister
 	clusterLister corelisters.ClusterLister
 	coordinator   fetch.Coordinator
 	resolver      auth.SecretResolver
-	inventory     inventory.Store
+	inventory     fencedInventory
 	// renderStore durably persists each applied render (blob) and the ordered
 	// deploy history. nil disables persistence — the controller renders and
 	// applies exactly as before, just without a durable render history.
-	renderStore        renderStorage
-	deployer           Deployer
-	hookRunner         HookRunner
+	renderStore        *fencedRenders
+	deployer           fencedDeployer
+	hookRunner         *fencedHooks
 	releasesForCluster ReleasesForClusterFunc
 	// owns reports whether this replica owns a Release's target-cluster shard.
 	// nil disables sharding (every Release is reconciled locally).
@@ -169,14 +169,13 @@ func NewController(
 	owns func(clusterNamespace, clusterName string) bool,
 ) *Controller {
 	c := &Controller{
-		client:             client,
+		releases:           releaseWriter{client: client},
 		releaseLister:      informer.Lister(),
 		clusterLister:      clusterLister,
 		coordinator:        coordinator,
 		resolver:           resolver,
-		inventory:          inv,
-		deployer:           deployer,
-		hookRunner:         hookRunner,
+		inventory:          fencedInventory{inv},
+		deployer:           fencedDeployer{deployer},
 		releasesForCluster: releasesForCluster,
 		owns:               owns,
 		failures:           newFailureCounts(),
@@ -184,7 +183,10 @@ func NewController(
 		now:                metav1.Now,
 	}
 	if renderStore != nil {
-		c.renderStore = renderStore
+		c.renderStore = &fencedRenders{renderStore}
+	}
+	if hookRunner != nil {
+		c.hookRunner = &fencedHooks{hookRunner}
 	}
 	c.verdictFn = c.verdict
 	c.Controller = base.NewController("release", c.syncHandler,
@@ -243,30 +245,13 @@ func (c *Controller) recordWrite(key, rv string) {
 var errNotOwned = errors.New("the shard of the release moved to another replica")
 
 // checkOwner returns errNotOwned when this replica no longer owns the shard of the
-// cluster. A reconcile calls it before each write, because the shard can move while
-// the reconcile runs.
+// cluster. The fenced writers call it before each write, because the shard can move
+// while a reconcile runs.
 func (c *Controller) checkOwner(clusterNamespace, clusterName string) error {
 	if c.owns != nil && !c.owns(clusterNamespace, clusterName) {
 		return errNotOwned
 	}
 	return nil
-}
-
-// deploy applies objects to the cluster while this replica owns its shard.
-func (c *Controller) deploy(ctx context.Context, cluster *corev1alpha1.Cluster, objects []*unstructured.Unstructured) ([]inventory.Ref, error) {
-	if err := c.checkOwner(cluster.Namespace, cluster.Name); err != nil {
-		return nil, err
-	}
-	return c.deployer.Deploy(ctx, cluster, objects)
-}
-
-// putInventory records the inventory of rel while this replica owns the shard of
-// its cluster.
-func (c *Controller) putInventory(ctx context.Context, rel *corev1alpha1.Release, cluster *corev1alpha1.Cluster, refs []inventory.Ref) error {
-	if err := c.checkOwner(cluster.Namespace, cluster.Name); err != nil {
-		return err
-	}
-	return c.inventory.Put(ctx, rel.Namespace, rel.Name, refs)
 }
 
 // clusterKeyOf returns the namespace/name of the cluster a Release targets — the
@@ -276,6 +261,15 @@ func (c *Controller) clusterKeyOf(rel *corev1alpha1.Release) (string, string) {
 }
 
 func (c *Controller) syncHandler(ctx context.Context, key string) error {
+	err := c.sync(ctx, key)
+	if errors.Is(err, errNotOwned) {
+		klog.V(2).InfoS("dropping reconcile: the shard moved to another replica", "release", key)
+		return nil
+	}
+	return err
+}
+
+func (c *Controller) sync(ctx context.Context, key string) error {
 	namespace, name, err := cache.SplitMetaNamespaceKey(key)
 	if err != nil {
 		utilruntime.HandleError(fmt.Errorf("invalid resource key %q: %w", key, err))
@@ -303,13 +297,11 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 		return base.ErrSkippedReconciliation
 	}
 	listedVersion := rel.ResourceVersion
+	ctx = withOwnerCheck(ctx, func() error { return c.checkOwner(c.clusterKeyOf(rel)) })
 
 	// finalize Release on deletion according to deletion policy
 	if !rel.DeletionTimestamp.IsZero() {
-		if err := c.finalize(ctx, key, rel); !errors.Is(err, errNotOwned) {
-			return err
-		}
-		return nil
+		return c.finalize(ctx, key, rel)
 	}
 
 	rel, err = c.ensureFinalizer(ctx, rel)
@@ -319,8 +311,7 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 
 	outcome, recErr := c.reconcile(ctx, rel)
 	if errors.Is(recErr, errNotOwned) {
-		klog.V(2).InfoS("dropping reconcile: the shard moved to another replica", "release", key)
-		return nil
+		return recErr
 	}
 	newStatus := computeStatus(rel, c.now(), outcome.ready, outcome.reason, outcome.message)
 	newStatus.Pin = pinStatus(rel)
@@ -379,11 +370,7 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 		if err != nil {
 			return fmt.Errorf("building status apply: %w", err)
 		}
-		if c.checkOwner(c.clusterKeyOf(rel)) != nil {
-			klog.V(2).InfoS("dropping reconcile: the shard moved to another replica", "release", key)
-			return nil
-		}
-		updated, err := c.client.CoreV1alpha1().Releases(namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true})
+		updated, err := c.releases.applyStatus(ctx, namespace, ac)
 		if err != nil {
 			return fmt.Errorf("applying status: %w", err)
 		}
@@ -641,7 +628,7 @@ func (c *Controller) ensureFinalizer(ctx context.Context, rel *corev1alpha1.Rele
 
 	updated := rel.DeepCopy()
 	updated.Finalizers = append(rel.Finalizers, releaseFinalizer)
-	return c.client.CoreV1alpha1().Releases(rel.Namespace).Update(ctx, updated, metav1.UpdateOptions{})
+	return c.releases.update(ctx, updated)
 }
 
 // deleteRenderRefNone is the delete-hook arming key when the Release never rendered.
@@ -733,9 +720,6 @@ func (c *Controller) finalize(ctx context.Context, key string, rel *corev1alpha1
 		}
 	}
 
-	if err := c.checkOwner(c.clusterKeyOf(rel)); err != nil {
-		return err
-	}
 	// Delete the durable inventory before dropping the finalizer: teardown has
 	// succeeded (or was skipped), so the record's job is done. Doing it first
 	// means a failure here keeps the finalizer, and the delete is retried, rather
@@ -753,15 +737,12 @@ func (c *Controller) finalize(ctx context.Context, key string, rel *corev1alpha1
 		}
 	}
 
-	if err := c.checkOwner(c.clusterKeyOf(rel)); err != nil {
-		return err
-	}
 	// remove finalizer
 	updated := rel.DeepCopy()
 	updated.Finalizers = slices.DeleteFunc(rel.Finalizers, func(finalizer string) bool {
 		return finalizer == releaseFinalizer
 	})
-	if _, err := c.client.CoreV1alpha1().Releases(rel.Namespace).Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
+	if _, err := c.releases.update(ctx, updated); err != nil {
 		return fmt.Errorf("removing finalizer from %s/%s: %w", rel.Namespace, rel.Name, err)
 	}
 	return nil
@@ -822,10 +803,7 @@ func (c *Controller) applyDeletionBlocked(ctx context.Context, key string, rel *
 	if err != nil {
 		return fmt.Errorf("building status apply: %w", err)
 	}
-	if err := c.checkOwner(c.clusterKeyOf(rel)); err != nil {
-		return err
-	}
-	updated, err := c.client.CoreV1alpha1().Releases(rel.Namespace).ApplyStatus(ctx, ac, metav1.ApplyOptions{FieldManager: statusFieldManager, Force: true})
+	updated, err := c.releases.applyStatus(ctx, rel.Namespace, ac)
 	if err != nil {
 		return fmt.Errorf("applying status: %w", err)
 	}
@@ -1388,7 +1366,7 @@ func (c *Controller) stageSync(ctx context.Context, st *reconcileState) (reconci
 		}
 
 		st.applyAttempted = true
-		waveApplied, err := c.deploy(ctx, cluster, w.Objects)
+		waveApplied, err := c.deployer.Deploy(ctx, cluster, w.Objects)
 		if err != nil {
 			if errors.Is(err, render.ErrUnsupported) || errors.Is(err, clusterconn.ErrUnsupported) {
 				return fail(conditionReasonUnsupported, err.Error(), corev1alpha1.ReleaseRenderAttemptStageSyncing, nil)
@@ -1415,7 +1393,7 @@ func (c *Controller) stageSync(ctx context.Context, st *reconcileState) (reconci
 		// success-path prune diff still needs; the final Put below writes the exact
 		// set. A wave-loop that returns early (gate hold/fail) leaves this record in
 		// place rather than the stale prior one.
-		if err := c.putInventory(ctx, rel, cluster, unionByID(invRefs, applied)); err != nil {
+		if err := c.inventory.Put(ctx, rel.Namespace, rel.Name, unionByID(invRefs, applied)); err != nil {
 			return fail(conditionReasonDeployFailed, err.Error(), corev1alpha1.ReleaseRenderAttemptStageSyncing, err)
 		}
 
@@ -1455,7 +1433,7 @@ func (c *Controller) stageSync(ctx context.Context, st *reconcileState) (reconci
 	// (unioned) snapshots as it applies; this final write, reached only on the full
 	// success path after prune, replaces them with the precise current set — so any
 	// previous-generation entries that were carried through the rollout are dropped.
-	if err := c.putInventory(ctx, rel, cluster, withKept(applied, kept, attempt.RenderRef)); err != nil {
+	if err := c.inventory.Put(ctx, rel.Namespace, rel.Name, withKept(applied, kept, attempt.RenderRef)); err != nil {
 		return fail(conditionReasonDeployFailed, err.Error(), corev1alpha1.ReleaseRenderAttemptStageSyncing, err)
 	}
 
@@ -1838,7 +1816,7 @@ func (c *Controller) waveHealthGate(ctx context.Context, st *reconcileState, wav
 					}
 					return out
 				}
-				klog.ErrorS(err, "rollback after wave failure", "release", st.rel.Name)
+				logWriteError(err, "rollback after wave failure", "release", st.rel.Name)
 			}
 		}
 		if st.rel.Spec.FailurePolicy != nil {
@@ -1904,7 +1882,7 @@ func (c *Controller) applyLastHealthy(ctx context.Context, st *reconcileState, r
 	if err != nil {
 		return reconcileOutcome{}, fmt.Errorf("parsing last-healthy render %s: %w", lhRef, err)
 	}
-	applied, err := c.deploy(ctx, st.cluster, objs)
+	applied, err := c.deployer.Deploy(ctx, st.cluster, objs)
 	if err != nil {
 		return reconcileOutcome{}, fmt.Errorf("applying last-healthy render %s: %w", lhRef, err)
 	}
@@ -1915,7 +1893,7 @@ func (c *Controller) applyLastHealthy(ctx context.Context, st *reconcileState, r
 	if err != nil {
 		return reconcileOutcome{}, fmt.Errorf("pruning after last-healthy apply: %w", err)
 	}
-	if err := c.putInventory(ctx, rel, st.cluster, withKept(applied, kept, lhRef)); err != nil {
+	if err := c.inventory.Put(ctx, rel.Namespace, rel.Name, withKept(applied, kept, lhRef)); err != nil {
 		return reconcileOutcome{}, fmt.Errorf("recording inventory: %w", err)
 	}
 	klog.InfoS("holding release on last-healthy render", "release", rel.Name, "failed", failedRef, "running", lhRef)
@@ -2063,7 +2041,7 @@ func (c *Controller) recordHistory(ctx context.Context, rel *corev1alpha1.Releas
 		SyncedAt:  now,
 		Summary:   renderSummary(attempt.ResolvedSource),
 	}); err != nil {
-		klog.ErrorS(err, "appending render history", "release", rel.Name, "renderRef", attempt.RenderRef)
+		logWriteError(err, "appending render history", "release", rel.Name, "renderRef", attempt.RenderRef)
 	}
 }
 
@@ -2126,7 +2104,7 @@ func (c *Controller) runGC(ctx context.Context, rel *corev1alpha1.Release, curre
 		protected = append(protected, lh.RenderRef)
 	}
 	if err := c.renderStore.GC(ctx, rel.Namespace, rel.Name, keep, protected...); err != nil {
-		klog.ErrorS(err, "render store GC", "release", rel.Name)
+		logWriteError(err, "render store GC", "release", rel.Name)
 	}
 }
 

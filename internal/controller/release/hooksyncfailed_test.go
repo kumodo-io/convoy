@@ -17,7 +17,6 @@ limitations under the License.
 package release
 
 import (
-	"context"
 	"testing"
 
 	corev1alpha1 "github.com/kumodo-io/convoy/api/core/v1alpha1"
@@ -66,7 +65,7 @@ func TestRunSyncFailedHooks_ArmsHooks(t *testing.T) {
 	c := newHookController(fr, fs)
 	rel := relWithSyncFailed(podHookSpec("notify", 0, "", corev1alpha1.LifecycleHookOnFailureActionContinue, corev1alpha1.LifecycleHookCleanupNever))
 
-	c.runSyncFailedHooks(context.Background(), rel, hookCluster, hookRenderRef)
+	c.runSyncFailedHooks(ownedCtx(), rel, hookCluster, hookRenderRef)
 	if len(fr.created) != 1 {
 		t.Errorf("syncFailed armed %d workload(s), want 1", len(fr.created))
 	}
@@ -80,8 +79,8 @@ func TestRunSyncFailedHooks_NoClusterOrRenderRefIsNoop(t *testing.T) {
 	c := newHookController(fr, &fakeHookStore{})
 	rel := relWithSyncFailed(podHookSpec("notify", 0, "", corev1alpha1.LifecycleHookOnFailureActionContinue, corev1alpha1.LifecycleHookCleanupNever))
 
-	c.runSyncFailedHooks(context.Background(), rel, nil, hookRenderRef) // no cluster
-	c.runSyncFailedHooks(context.Background(), rel, hookCluster, "")    // no renderRef
+	c.runSyncFailedHooks(ownedCtx(), rel, nil, hookRenderRef) // no cluster
+	c.runSyncFailedHooks(ownedCtx(), rel, hookCluster, "")    // no renderRef
 	if len(fr.created) != 0 {
 		t.Errorf("armed %d workload(s) without cluster/renderRef, want 0", len(fr.created))
 	}

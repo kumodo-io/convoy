@@ -149,12 +149,12 @@ type fenceDeps struct {
 func newFenceController(t *testing.T, rel *corev1alpha1.Release, coord *fakeCoordinator, d fenceDeps, log *writeLog) (*Controller, *fakeclient.Clientset) {
 	t.Helper()
 	c, client := newTestController(t, rel, reachableCluster(), coord, recDeployer{Deployer: d.deployer, log: log})
-	c.inventory = recInventory{Store: d.store, log: log}
+	c.inventory = fencedInventory{recInventory{Store: d.store, log: log}}
 	if d.hooks != nil {
-		c.hookRunner = recHooks{HookRunner: d.hooks, log: log}
+		c.hookRunner = &fencedHooks{recHooks{HookRunner: d.hooks, log: log}}
 	}
 	if d.renders != nil {
-		c.renderStore = recRenders{RenderStore: d.renders, log: log}
+		c.renderStore = &fencedRenders{recRenders{RenderStore: d.renders, log: log}}
 	}
 	c.owns = func(string, string) bool { return log.owned }
 	client.PrependReactor("*", "releases", func(a clienttesting.Action) (bool, runtime.Object, error) {
