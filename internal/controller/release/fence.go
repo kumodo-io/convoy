@@ -36,6 +36,12 @@ import (
 // right before the write, that this replica still owns the shard of the Release
 // that the reconcile handles (KB-17). The controller fields have these types, so a
 // dependency without the check does not compile in.
+//
+// Each fenced type holds its dependency in a field and implements every method of
+// the interface itself. A new interface method therefore breaks the build here,
+// until it is added as a read (no check) or as a write (ownerCheck first). A new
+// dependency that writes needs its own fenced type and a scenario in
+// TestFence_EveryWriteStopsAfterTheShardMoves.
 
 // errNoOwnerCheck is a write outside a reconcile: its context has no owner check.
 var errNoOwnerCheck = errors.New("release write without a shard owner check")
@@ -66,98 +72,146 @@ func logWriteError(err error, msg string, keysAndValues ...any) {
 	klog.ErrorS(err, msg, keysAndValues...)
 }
 
-// fencedDeployer checks the owner before Deploy and Prune. DryRun and Blockers
-// change nothing.
-type fencedDeployer struct{ Deployer }
+type fencedDeployer struct{ inner Deployer }
+
+var _ Deployer = fencedDeployer{}
+
+// Reads: no owner check.
+
+func (d fencedDeployer) DryRun(ctx context.Context, cluster *corev1alpha1.Cluster, objects []*unstructured.Unstructured) error {
+	return d.inner.DryRun(ctx, cluster, objects)
+}
+
+func (d fencedDeployer) Blockers(ctx context.Context, cluster *corev1alpha1.Cluster, target inventory.Ref, managed []inventory.Ref) ([]string, error) {
+	return d.inner.Blockers(ctx, cluster, target, managed)
+}
+
+// Writes: owner check first.
 
 func (d fencedDeployer) Deploy(ctx context.Context, cluster *corev1alpha1.Cluster, objects []*unstructured.Unstructured) ([]inventory.Ref, error) {
 	if err := ownerCheck(ctx); err != nil {
 		return nil, err
 	}
-	return d.Deployer.Deploy(ctx, cluster, objects)
+	return d.inner.Deploy(ctx, cluster, objects)
 }
 
 func (d fencedDeployer) Prune(ctx context.Context, cluster *corev1alpha1.Cluster, refs []inventory.Ref) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return d.Deployer.Prune(ctx, cluster, refs)
+	return d.inner.Prune(ctx, cluster, refs)
 }
 
-type fencedHooks struct{ HookRunner }
+type fencedHooks struct{ inner HookRunner }
+
+var _ HookRunner = fencedHooks{}
+
+// Writes: owner check first. A HookRunner has no reads.
 
 func (h fencedHooks) Create(ctx context.Context, cluster *corev1alpha1.Cluster, workload *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	if err := ownerCheck(ctx); err != nil {
 		return nil, err
 	}
-	return h.HookRunner.Create(ctx, cluster, workload)
+	return h.inner.Create(ctx, cluster, workload)
 }
 
 func (h fencedHooks) Delete(ctx context.Context, cluster *corev1alpha1.Cluster, gvk schema.GroupVersionKind, namespace, name string) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return h.HookRunner.Delete(ctx, cluster, gvk, namespace, name)
+	return h.inner.Delete(ctx, cluster, gvk, namespace, name)
 }
 
 func (h fencedHooks) DeleteMatching(ctx context.Context, cluster *corev1alpha1.Cluster, gvk schema.GroupVersionKind, namespace, labelSelector string) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return h.HookRunner.DeleteMatching(ctx, cluster, gvk, namespace, labelSelector)
+	return h.inner.DeleteMatching(ctx, cluster, gvk, namespace, labelSelector)
 }
 
-type fencedInventory struct{ inventory.Store }
+type fencedInventory struct{ inner inventory.Store }
+
+var _ inventory.Store = fencedInventory{}
+
+// Reads: no owner check.
+
+func (s fencedInventory) Get(ctx context.Context, namespace, name string) ([]inventory.Ref, bool, error) {
+	return s.inner.Get(ctx, namespace, name)
+}
+
+func (s fencedInventory) GetHooks(ctx context.Context, namespace, name string) ([]corev1alpha1.ReleaseLifecycleHookItem, error) {
+	return s.inner.GetHooks(ctx, namespace, name)
+}
+
+// Writes: owner check first.
 
 func (s fencedInventory) Put(ctx context.Context, namespace, name string, refs []inventory.Ref) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return s.Store.Put(ctx, namespace, name, refs)
+	return s.inner.Put(ctx, namespace, name, refs)
 }
 
 func (s fencedInventory) PutHooks(ctx context.Context, namespace, name string, hooks []inventory.HookRef) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return s.Store.PutHooks(ctx, namespace, name, hooks)
+	return s.inner.PutHooks(ctx, namespace, name, hooks)
 }
 
 func (s fencedInventory) Delete(ctx context.Context, namespace, name string) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return s.Store.Delete(ctx, namespace, name)
+	return s.inner.Delete(ctx, namespace, name)
 }
 
-type fencedRenders struct{ renderStorage }
+type fencedRenders struct{ inner renderStorage }
+
+var _ renderStorage = fencedRenders{}
+
+// Reads: no owner check.
+
+func (r fencedRenders) GetRender(ctx context.Context, namespace, name, renderRef string) ([]byte, error) {
+	return r.inner.GetRender(ctx, namespace, name, renderRef)
+}
+
+func (r fencedRenders) HistoryCount(ctx context.Context, namespace, name string) (int, error) {
+	return r.inner.HistoryCount(ctx, namespace, name)
+}
+
+func (r fencedRenders) HasHistoryRef(ctx context.Context, namespace, name, renderRef string) (bool, error) {
+	return r.inner.HasHistoryRef(ctx, namespace, name, renderRef)
+}
+
+// Writes: owner check first.
 
 func (r fencedRenders) PutRender(ctx context.Context, namespace, name, renderRef string, content []byte) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return r.renderStorage.PutRender(ctx, namespace, name, renderRef, content)
+	return r.inner.PutRender(ctx, namespace, name, renderRef, content)
 }
 
 func (r fencedRenders) AppendHistory(ctx context.Context, namespace, name string, entry renderstore.HistoryEntry) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return r.renderStorage.AppendHistory(ctx, namespace, name, entry)
+	return r.inner.AppendHistory(ctx, namespace, name, entry)
 }
 
 func (r fencedRenders) GC(ctx context.Context, namespace, name string, keepHistory int, protectedRefs ...string) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return r.renderStorage.GC(ctx, namespace, name, keepHistory, protectedRefs...)
+	return r.inner.GC(ctx, namespace, name, keepHistory, protectedRefs...)
 }
 
 func (r fencedRenders) DeleteRelease(ctx context.Context, namespace, name string) error {
 	if err := ownerCheck(ctx); err != nil {
 		return err
 	}
-	return r.renderStorage.DeleteRelease(ctx, namespace, name)
+	return r.inner.DeleteRelease(ctx, namespace, name)
 }
 
 // releaseWriter makes the writes of the controller to Releases. The controller has

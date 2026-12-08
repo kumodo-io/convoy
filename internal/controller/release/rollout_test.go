@@ -116,7 +116,7 @@ func TestVerdict_GatesOnAssessedRenderRefAndDeadline(t *testing.T) {
 	healthy := corev1alpha1.ResourceStateHealthy
 	newRef, oldRef := "sha256:new", "sha256:old"
 	seed := func(state *corev1alpha1.ResourceState, assessedRef string) {
-		_ = c.inventory.Store.Put(ctx, "ns", "r1", []inventory.Ref{
+		_ = c.inventory.inner.Put(ctx, "ns", "r1", []inventory.Ref{
 			{Version: "v1", Kind: configMapKind, Name: "cm", State: state, AssessedRenderRef: assessedRef},
 		})
 	}

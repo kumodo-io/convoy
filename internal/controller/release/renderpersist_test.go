@@ -487,5 +487,5 @@ func (failingBlobStore) Delete(context.Context, string) error           { return
 
 // renders is the render store of c, for the checks of a test.
 func renders(c *Controller) *renderstore.RenderStore {
-	return c.renderStore.renderStorage.(*renderstore.RenderStore)
+	return c.renderStore.inner.(*renderstore.RenderStore)
 }
