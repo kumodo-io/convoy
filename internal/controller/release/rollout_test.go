@@ -46,6 +46,9 @@ const (
 // prior rollout's StartedAt so preservation across reconciles can be observed.
 var pastStart = metav1.NewTime(time.Date(2026, 6, 25, 11, 0, 0, 0, time.UTC))
 
+// requestStamp is the time on a /sync request annotation.
+const requestStamp = "2026-06-25T12:00:00Z"
+
 func withFailurePolicy(rel *corev1alpha1.Release, rollback corev1alpha1.RollbackPolicy) {
 	rel.Spec.FailurePolicy = &corev1alpha1.ReleaseFailurePolicy{Rollback: rollback}
 }
@@ -719,7 +722,7 @@ func TestRollout_ForceReDrivesFailedAndBypassesDryRun(t *testing.T) {
 		State: corev1alpha1.RolloutStateFailed, RenderRef: renderRef, StartedAt: pastStart,
 	}
 	rel.Annotations = map[string]string{
-		corev1alpha1.SyncForceRequestedAtAnnotation: "2026-06-25T12:00:00Z",
+		corev1alpha1.SyncForceRequestedAtAnnotation: requestStamp,
 	}
 	deployer := &fakeDeployer{dryRunErr: errors.New("field is immutable")} // dry-run would fail
 	c, client := newTestController(t, rel, reachableCluster(), readyCoordinator(), deployer)
@@ -756,7 +759,7 @@ func TestRollout_ForceFlushesRolledBackEvenWhenHolding(t *testing.T) {
 		Message: "old rollback",
 	}
 	rel.Annotations = map[string]string{
-		corev1alpha1.SyncForceRequestedAtAnnotation: "2026-06-25T12:00:00Z",
+		corev1alpha1.SyncForceRequestedAtAnnotation: requestStamp,
 	}
 	// Deployer errors so the apply holds (outcome.applied stays false).
 	deployer := &fakeDeployer{err: errors.New("apply held")}
@@ -775,5 +778,80 @@ func TestRollout_ForceFlushesRolledBackEvenWhenHolding(t *testing.T) {
 	}
 	if !got.Status.Rollout.StartedAt.After(pastStart.Time) {
 		t.Errorf("startedAt = %v, want a fresh time after the old %v", got.Status.Rollout.StartedAt, pastStart)
+	}
+}
+
+// TestRollout_ForceStaysPendingUntilApply is the regression for KB-15: a reconcile
+// that fails before the apply must not use up a forced sync.
+func TestRollout_ForceStaysPendingUntilApply(t *testing.T) {
+	sourceDown := readyCoordinator()
+	sourceDown.err = errors.New("fetch failed")
+	tests := []struct {
+		name     string
+		cluster  *corev1alpha1.Cluster
+		coord    *fakeCoordinator
+		deployer *fakeDeployer
+	}{
+		{name: "source fetch fails", cluster: reachableCluster(), coord: sourceDown, deployer: &fakeDeployer{}},
+		{name: "cluster unreachable", cluster: unreachableCluster(), coord: readyCoordinator(), deployer: &fakeDeployer{}},
+		{name: "apply fails", cluster: reachableCluster(), coord: readyCoordinator(), deployer: &fakeDeployer{err: errors.New("apply failed")}},
+	}
+	renderRef := probeRenderRef(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rel := manifestsRelease()
+			withFailurePolicy(rel, corev1alpha1.RollbackPolicyNever)
+			rel.Status.Rollout = &corev1alpha1.RolloutStatus{
+				State: corev1alpha1.RolloutStateFailed, RenderRef: renderRef, StartedAt: pastStart,
+			}
+			rel.Annotations = map[string]string{
+				corev1alpha1.SyncRequestedAtAnnotation:      requestStamp,
+				corev1alpha1.SyncForceRequestedAtAnnotation: requestStamp,
+			}
+			c, client := newTestController(t, rel, tt.cluster, tt.coord, tt.deployer)
+			setHealth(c, false)
+
+			_ = c.syncHandler(context.Background(), "ns/r1")
+			got := statusUpdate(client.Actions())
+			if got == nil {
+				t.Fatal("no status write recorded")
+			}
+			if got.Status.LastHandledForceSyncAt != nil {
+				t.Errorf("lastHandledForceSyncAt = %v, want unset (force must stay pending until the apply)", got.Status.LastHandledForceSyncAt)
+			}
+		})
+	}
+}
+
+// TestRollout_ForceHandledOnceAWaveApplied: a forced re-drive that applies a wave and
+// then holds at a health gate has used the force; keeping it pending would reset the
+// rollout on every reconcile of the hold.
+func TestRollout_ForceHandledOnceAWaveApplied(t *testing.T) {
+	rel := gatedRelease()
+	coord := gatedCoordinator("    convoy.kumodo.io/sync-strategy: \"waitForHealthy\"\n")
+	withFailurePolicy(rel, corev1alpha1.RollbackPolicyNever)
+	rel.Status.Rollout = &corev1alpha1.RolloutStatus{
+		State: corev1alpha1.RolloutStateFailed, RenderRef: renderRefFor(t, rel, coord), StartedAt: pastStart,
+	}
+	rel.Annotations = map[string]string{
+		corev1alpha1.SyncRequestedAtAnnotation:      requestStamp,
+		corev1alpha1.SyncForceRequestedAtAnnotation: requestStamp,
+	}
+	deployer := &fakeDeployer{}
+	c, client := newTestController(t, rel, reachableCluster(), coord, deployer)
+	setHealth(c, false)
+
+	if err := c.syncHandler(context.Background(), "ns/r1"); err != nil {
+		t.Fatalf("syncHandler: %v", err)
+	}
+	if len(deployer.waveCalls) != 1 {
+		t.Fatalf("Deploy called %d times, want 1 (wave 1 holds on wave 0 health)", len(deployer.waveCalls))
+	}
+	got := statusUpdate(client.Actions())
+	if s, r := readyReason(got); s != metav1.ConditionFalse || r != conditionReasonWaitingForWaveHealth {
+		t.Errorf("condition = %v/%s, want False/WaitingForWaveHealth", s, r)
+	}
+	if got.Status.LastHandledForceSyncAt == nil {
+		t.Error("lastHandledForceSyncAt not recorded after a wave applied")
 	}
 }
