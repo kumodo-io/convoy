@@ -103,6 +103,8 @@ type Controller struct {
 	// failures tracks consecutive transient reconcile failures per Release, to
 	// drive per-Release retry backoff. In-memory; reset on a terminal outcome.
 	failures *failureCounts
+	// staleVersions detects a cached Release that is older than the last status write.
+	staleVersions *staleVersions
 	// now is injectable for tests; defaults to metav1.Now.
 	now func() metav1.Time
 	// verdictFn returns the rollout verdict for a render (Healthy / Failed / Pending),
@@ -168,6 +170,7 @@ func NewController(
 		releasesForCluster: releasesForCluster,
 		owns:               owns,
 		failures:           newFailureCounts(),
+		staleVersions:      newStaleVersions(),
 		now:                metav1.Now,
 	}
 	c.verdictFn = c.verdict
