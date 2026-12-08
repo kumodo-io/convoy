@@ -56,6 +56,7 @@ func TestWaveGate_TimeoutCountsFromThisRender(t *testing.T) {
 	rel := gatedRelease()
 	rel.Status.Waves = []corev1alpha1.ResourceWaveStatus{{Number: 0, Applied: new(true), StartedAt: &pastStart}}
 	rel.Status.LastAttempted = &corev1alpha1.ReleaseAttemptedRenderStatus{RenderRef: supersededRef}
+	rel.Status.WavesRenderRef = supersededRef
 	c, client := newTestController(t, rel, reachableCluster(), gatedCoordinator(boundedWaveAnn), &fakeDeployer{})
 
 	if err := c.syncHandler(context.Background(), "ns/r1"); err != nil {
@@ -88,6 +89,7 @@ func TestWaveGate_CompletedRenderHolds(t *testing.T) {
 			renderRef := renderRefFor(t, rel, coord)
 			rel.Status.Waves = []corev1alpha1.ResourceWaveStatus{{Number: 0, Applied: new(true), StartedAt: &pastStart}}
 			rel.Status.LastAttempted = &corev1alpha1.ReleaseAttemptedRenderStatus{RenderRef: renderRef}
+			rel.Status.WavesRenderRef = renderRef
 			rel.Status.LastSuccessful = &corev1alpha1.ReleaseAttemptedRenderStatus{RenderRef: renderRef}
 			if tc.rollback != "" {
 				withFailurePolicy(rel, tc.rollback)

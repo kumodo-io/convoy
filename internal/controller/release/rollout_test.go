@@ -585,6 +585,7 @@ func waveTimeoutRelease(t *testing.T, rollback corev1alpha1.RollbackPolicy) (*co
 	started := metav1.NewTime(time.Date(2026, 6, 25, 11, 59, 58, 0, time.UTC))
 	rel.Status.Waves = []corev1alpha1.ResourceWaveStatus{{Number: 0, StartedAt: &started}}
 	rel.Status.LastAttempted = &corev1alpha1.ReleaseAttemptedRenderStatus{RenderRef: renderRefFor(t, rel, coord)}
+	rel.Status.WavesRenderRef = rel.Status.LastAttempted.RenderRef
 	return rel, coord
 }
 
