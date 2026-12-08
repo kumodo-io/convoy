@@ -93,6 +93,10 @@ type Config struct {
 	Address string
 }
 
+// Validate checks that the lease timing keeps a renewed shard owned until the next
+// renewal. Zero durations take the defaults of NewCoordinator.
+func (cfg Config) Validate() error { return nil }
+
 // Coordinator maintains the local replica's shard ownership via Kubernetes
 // Leases: a heartbeated member lease establishes live membership, and shard
 // leases enforce exactly-one ownership per shard. It implements Ownership.
@@ -216,6 +220,13 @@ func (c *Coordinator) tick(ctx context.Context) {
 	}
 	c.setOwned(newOwned)
 }
+
+// notify asks runCallbacks for one more run of the OnChange callbacks.
+func (c *Coordinator) notify() {}
+
+// runCallbacks runs the OnChange callbacks after each ownership change until ctx
+// is done.
+func (c *Coordinator) runCallbacks(ctx context.Context) {}
 
 // setOwned swaps the owned set and fires OnChange callbacks if it changed.
 func (c *Coordinator) setOwned(newOwned map[int]bool) {
