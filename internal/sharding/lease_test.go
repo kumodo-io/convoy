@@ -119,8 +119,8 @@ func TestClientRateLimits(t *testing.T) {
 		burst int
 	}{
 		{name: "defaults keep the client-go floor", cfg: Config{}, qps: 5, burst: 10},
-		{name: "32 shards every 10s", cfg: Config{Shards: 32, RenewInterval: 10 * time.Second}, qps: 13.2, burst: 66},
-		{name: "8 shards every 2s", cfg: Config{Shards: 8, RenewInterval: 2 * time.Second}, qps: 18, burst: 18},
+		{name: "32 shards every 10s", cfg: Config{Shards: 32, RenewInterval: 10 * time.Second}, qps: 13.4, burst: 67},
+		{name: "8 shards every 2s", cfg: Config{Shards: 8, RenewInterval: 2 * time.Second}, qps: 19, burst: 19},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -129,6 +129,22 @@ func TestClientRateLimits(t *testing.T) {
 				t.Errorf("ClientRateLimits() = %v, %d, want %v, %d (a tick fits in the burst)", qps, burst, tt.qps, tt.burst)
 			}
 		})
+	}
+}
+
+func TestClientRateLimits_BurstHoldsASteadyTick(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
+	ctx := context.Background()
+	c := newTestCoordinator(client, clk, "r1", 32)
+	c.tick(ctx)
+
+	clk.advance(10 * time.Second)
+	client.ClearActions()
+	c.tick(ctx)
+	_, burst := ClientRateLimits(c.cfg)
+	if n := len(client.Actions()); n > burst {
+		t.Errorf("a steady tick of 32 owned shards makes %d requests, burst = %d", n, burst)
 	}
 }
 
