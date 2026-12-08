@@ -791,12 +791,12 @@ type reconcileState struct {
 	// the pre-apply dry-run and clears a held Failed/RolledBack rollout.
 	force bool
 	// forceRequestedAt is the pending force-request time, recorded in
-	// status.lastHandledForceSyncAt once a wave applied so the force is one-shot.
+	// status.lastHandledForceSyncAt once the apply ran so the force is one-shot.
 	forceRequestedAt *metav1.Time
-	// deployed is set once a wave applied: only then is a forced sync used up, so a
-	// reconcile that fails before the apply keeps it pending (KB-15).
-	deployed bool
-	attempt  corev1alpha1.ReleaseAttemptedRenderStatus
+	// applyAttempted is set once the apply ran: only then is a forced sync used up, so
+	// a reconcile that fails before the apply keeps it pending (KB-15).
+	applyAttempted bool
+	attempt        corev1alpha1.ReleaseAttemptedRenderStatus
 
 	// Produced by stageRender, consumed by stageGates/stageSync.
 	art     artifact.Artifact
@@ -912,7 +912,7 @@ func (c *Controller) reconcile(ctx context.Context, rel *corev1alpha1.Release) (
 		return out, nil
 	}
 	out, err := c.stageSync(ctx, st)
-	if st.force && st.deployed {
+	if st.force && st.applyAttempted {
 		out.handledForceSyncAt = st.forceRequestedAt
 	}
 	// The rollout state was decided pre-apply by planRollout; the wave gate is the one
@@ -1257,6 +1257,7 @@ func (c *Controller) stageSync(ctx context.Context, st *reconcileState) (reconci
 			return out, nil
 		}
 
+		st.applyAttempted = true
 		waveApplied, err := c.deployer.Deploy(ctx, cluster, w.Objects)
 		if err != nil {
 			if errors.Is(err, render.ErrUnsupported) || errors.Is(err, clusterconn.ErrUnsupported) {
@@ -1264,7 +1265,6 @@ func (c *Controller) stageSync(ctx context.Context, st *reconcileState) (reconci
 			}
 			return fail(conditionReasonDeployFailed, err.Error(), corev1alpha1.ReleaseRenderAttemptStageSyncing, err)
 		}
-		st.deployed = true
 		// Tag each ref with the wave it applied in, so the persisted inventory
 		// records per-resource wave membership (for observability) and the gate can
 		// attribute the preceding wave's refs. Also stamp the render it was applied
