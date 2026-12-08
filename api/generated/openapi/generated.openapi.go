@@ -4078,7 +4078,7 @@ func schema_convoy_api_core_v1alpha1_ReleaseWaveStrategySpec(ref common.Referenc
 					},
 					"timeout": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Timeout is the timeout for the wave strategy. If not set, controller will wait indefinitely.",
+							Description: "Timeout is the time limit of the waitForHealthyWithTimeout strategy, and that strategy requires it. The other strategies do not use it: waitForHealthy waits without a time limit.",
 							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
 						},
 					},

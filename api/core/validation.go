@@ -296,15 +296,69 @@ func validateReleaseMutation(m *ReleaseMutation, fldPath *field.Path) field.Erro
 	case MutationTypeSyncWave:
 		if m.WaveStrategy == nil {
 			allErrs = append(allErrs, field.Required(fldPath.Child("waveStrategy"), "syncWave requires waveStrategy"))
-		} else if s := m.WaveStrategy.Strategy; s != "" && !knownWaveStrategy(s) {
-			allErrs = append(allErrs, field.NotSupported(fldPath.Child("waveStrategy", "strategy"), s,
-				[]string{string(ReleaseWaveStrategyWaitForApplied), string(ReleaseWaveStrategyWaitForHealthy), string(ReleaseWaveStrategyWaitForHealthyWithTimeout)}))
+		} else {
+			allErrs = append(allErrs, validateWaveStrategy(m.WaveStrategy, fldPath.Child("waveStrategy"))...)
 		}
 	default:
 		allErrs = append(allErrs, field.NotSupported(fldPath.Child("type"), m.Type,
 			[]string{string(MutationTypeJsonPatch), string(MutationTypeStrategicMergePatch), string(MutationTypeGoTemplate), string(MutationTypeCelTransform), string(MutationTypeSyncWave)}))
 	}
 	return allErrs
+}
+
+// validateWaveStrategy validates spec.syncPolicy.waveStrategy or the waveStrategy of
+// a syncWave mutation. waitForHealthyWithTimeout waits only as long as its timeout,
+// so it requires one.
+func validateWaveStrategy(ws *ReleaseWaveStrategySpec, fldPath *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+	if s := ws.Strategy; s != "" && !knownWaveStrategy(s) {
+		allErrs = append(allErrs, field.NotSupported(fldPath.Child("strategy"), s,
+			[]string{string(ReleaseWaveStrategyWaitForApplied), string(ReleaseWaveStrategyWaitForHealthy), string(ReleaseWaveStrategyWaitForHealthyWithTimeout)}))
+	}
+	if ws.Strategy != ReleaseWaveStrategyWaitForHealthyWithTimeout {
+		return allErrs
+	}
+	switch {
+	case ws.Timeout == nil:
+		allErrs = append(allErrs, field.Required(fldPath.Child("timeout"), "required with waitForHealthyWithTimeout"))
+	case ws.Timeout.Duration <= 0:
+		allErrs = append(allErrs, field.Invalid(fldPath.Child("timeout"), ws.Timeout.Duration.String(), "must be more than 0"))
+	}
+	return allErrs
+}
+
+// waveStrategyWarnings warns about a timeout that the strategy does not use.
+func waveStrategyWarnings(ws *ReleaseWaveStrategySpec, fldPath *field.Path) []string {
+	if ws == nil || ws.Timeout == nil || ws.Strategy == ReleaseWaveStrategyWaitForHealthyWithTimeout {
+		return nil
+	}
+	strategy := ws.Strategy
+	if strategy == "" {
+		strategy = ReleaseWaveStrategyWaitForApplied
+	}
+	return []string{fmt.Sprintf("%s: not used with strategy %s", fldPath.Child("timeout"), strategy)}
+}
+
+// ReleaseWarnings returns the warnings for the spec and the mutations of a Release.
+func ReleaseWarnings(release *Release) []string {
+	warnings := waveStrategyWarnings(&release.Spec.SyncPolicy.WaveStrategy, field.NewPath("spec", "syncPolicy", "waveStrategy"))
+	return append(warnings, ReleaseMutationWarnings(release)...)
+}
+
+// ReleaseMutationWarnings returns the warnings for the mutations of a Release.
+func ReleaseMutationWarnings(release *Release) []string {
+	var warnings []string
+	path := field.NewPath("mutations")
+	for i := range release.Mutations {
+		m := &release.Mutations[i]
+		// A mutation without a strategy keeps the sync-strategy of the object, and
+		// that strategy can use the timeout.
+		if m.Type != MutationTypeSyncWave || m.WaveStrategy == nil || m.WaveStrategy.Strategy == "" {
+			continue
+		}
+		warnings = append(warnings, waveStrategyWarnings(m.WaveStrategy, path.Index(i).Child("waveStrategy"))...)
+	}
+	return warnings
 }
 
 func knownWaveStrategy(s ReleaseWaveStrategy) bool {
@@ -577,15 +631,8 @@ func validateReleaseSpec(spec *ReleaseSpec, fldPath *field.Path) field.ErrorList
 	}
 
 	// Axis B cluster-wave strategy (spec.syncPolicy.waveStrategy). Empty defaults to
-	// waitForApplied; any set value must be a known strategy.
-	if s := spec.SyncPolicy.WaveStrategy.Strategy; s != "" && !knownWaveStrategy(s) {
-		allErrs = append(allErrs, field.NotSupported(fldPath.Child("syncPolicy", "waveStrategy", "strategy"), s,
-			[]string{
-				string(ReleaseWaveStrategyWaitForApplied),
-				string(ReleaseWaveStrategyWaitForHealthy),
-				string(ReleaseWaveStrategyWaitForHealthyWithTimeout),
-			}))
-	}
+	// waitForApplied.
+	allErrs = append(allErrs, validateWaveStrategy(&spec.SyncPolicy.WaveStrategy, fldPath.Child("syncPolicy", "waveStrategy"))...)
 
 	allErrs = append(allErrs, validateFailurePolicy(spec, fldPath.Child("failurePolicy"))...)
 
