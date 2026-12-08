@@ -117,6 +117,9 @@ func (c *Controller) runHookPhase(ctx context.Context, rel *corev1alpha1.Release
 					return hookPhaseResult{}, err
 				}
 				desired = append(desired, ref)
+				if err := c.checkOwner(cluster.Namespace, cluster.Name); err != nil {
+					return hookPhaseResult{}, err
+				}
 				if err := c.inventory.PutHooks(ctx, rel.Namespace, rel.Name, desired); err != nil {
 					return hookPhaseResult{}, err
 				}
@@ -166,9 +169,15 @@ func (c *Controller) armHook(ctx context.Context, rel *corev1alpha1.Release, clu
 	}
 	gvk := workload.GroupVersionKind()
 	if hook.DeleteBeforeCreation {
+		if err := c.checkOwner(cluster.Namespace, cluster.Name); err != nil {
+			return inventory.HookRef{}, err
+		}
 		if err := c.hookRunner.DeleteMatching(ctx, cluster, gvk, workload.GetNamespace(), hookSelector(rel, phase, hook.Name)); err != nil {
 			return inventory.HookRef{}, err
 		}
+	}
+	if err := c.checkOwner(cluster.Namespace, cluster.Name); err != nil {
+		return inventory.HookRef{}, err
 	}
 	created, err := c.hookRunner.Create(ctx, cluster, workload)
 	if err != nil {
@@ -205,6 +214,9 @@ func (c *Controller) cleanupHook(ctx context.Context, cluster *corev1alpha1.Clus
 		return nil
 	}
 	gvk := schema.GroupVersionKind{Group: entry.Group, Version: entry.Version, Kind: entry.Kind}
+	if err := c.checkOwner(cluster.Namespace, cluster.Name); err != nil {
+		return err
+	}
 	return c.hookRunner.Delete(ctx, cluster, gvk, entry.WorkloadNamespace, entry.WorkloadName)
 }
 

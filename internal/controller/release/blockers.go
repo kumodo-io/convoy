@@ -59,6 +59,9 @@ func (c *Controller) pruneGuarded(ctx context.Context, cluster *corev1alpha1.Clu
 			rest = append(rest, r)
 		}
 	}
+	if err := c.checkOwner(cluster.Namespace, cluster.Name); err != nil {
+		return nil, "", err
+	}
 	if err := c.deployer.Prune(ctx, cluster, rest); err != nil {
 		return nil, "", err
 	}
@@ -75,6 +78,9 @@ func (c *Controller) pruneGuarded(ctx context.Context, cluster *corev1alpha1.Clu
 			continue
 		}
 		safe = append(safe, r)
+	}
+	if err := c.checkOwner(cluster.Namespace, cluster.Name); err != nil {
+		return nil, "", err
 	}
 	if err := c.deployer.Prune(ctx, cluster, safe); err != nil {
 		return nil, "", err
