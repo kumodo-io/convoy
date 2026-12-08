@@ -350,9 +350,13 @@ func ReleaseMutationWarnings(release *Release) []string {
 	var warnings []string
 	path := field.NewPath("mutations")
 	for i := range release.Mutations {
-		if m := &release.Mutations[i]; m.Type == MutationTypeSyncWave {
-			warnings = append(warnings, waveStrategyWarnings(m.WaveStrategy, path.Index(i).Child("waveStrategy"))...)
+		m := &release.Mutations[i]
+		// A mutation without a strategy keeps the sync-strategy of the object, and
+		// that strategy can use the timeout.
+		if m.Type != MutationTypeSyncWave || m.WaveStrategy == nil || m.WaveStrategy.Strategy == "" {
+			continue
 		}
+		warnings = append(warnings, waveStrategyWarnings(m.WaveStrategy, path.Index(i).Child("waveStrategy"))...)
 	}
 	return warnings
 }
