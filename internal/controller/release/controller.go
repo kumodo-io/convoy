@@ -93,7 +93,7 @@ type Controller struct {
 	// renderStore durably persists each applied render (blob) and the ordered
 	// deploy history. nil disables persistence — the controller renders and
 	// applies exactly as before, just without a durable render history.
-	renderStore        *renderstore.RenderStore
+	renderStore        renderStorage
 	deployer           Deployer
 	hookRunner         HookRunner
 	releasesForCluster ReleasesForClusterFunc
@@ -114,6 +114,17 @@ type Controller struct {
 	// SSA-co-owned apiStore — doesn't preserve observer-written health fields across
 	// the controller's inventory writes.
 	verdictFn func(ctx context.Context, rel *corev1alpha1.Release, renderRef string, startedAt metav1.Time) renderVerdict
+}
+
+// renderStorage is the part of the render store that the controller uses.
+type renderStorage interface {
+	PutRender(ctx context.Context, namespace, name, renderRef string, content []byte) error
+	GetRender(ctx context.Context, namespace, name, renderRef string) ([]byte, error)
+	AppendHistory(ctx context.Context, namespace, name string, entry renderstore.HistoryEntry) error
+	HistoryCount(ctx context.Context, namespace, name string) (int, error)
+	HasHistoryRef(ctx context.Context, namespace, name, renderRef string) (bool, error)
+	GC(ctx context.Context, namespace, name string, keepHistory int, protectedRefs ...string) error
+	DeleteRelease(ctx context.Context, namespace, name string) error
 }
 
 // failureCounts is a concurrency-safe per-key consecutive-failure counter.
@@ -164,7 +175,6 @@ func NewController(
 		coordinator:        coordinator,
 		resolver:           resolver,
 		inventory:          inv,
-		renderStore:        renderStore,
 		deployer:           deployer,
 		hookRunner:         hookRunner,
 		releasesForCluster: releasesForCluster,
@@ -172,6 +182,9 @@ func NewController(
 		failures:           newFailureCounts(),
 		pendingWrites:      newPendingWrites(),
 		now:                metav1.Now,
+	}
+	if renderStore != nil {
+		c.renderStore = renderStore
 	}
 	c.verdictFn = c.verdict
 	c.Controller = base.NewController("release", c.syncHandler,

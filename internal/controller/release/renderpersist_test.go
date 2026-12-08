@@ -86,7 +86,7 @@ func TestSyncHandler_PersistsRenderAndHistory(t *testing.T) {
 	}
 
 	// Exactly one history entry, referencing a render whose blob exists.
-	hist, err := c.renderStore.History(ctx, "ns", "r1")
+	hist, err := renders(c).History(ctx, "ns", "r1")
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestSyncHandler_PersistsRenderAndHistory(t *testing.T) {
 	if hist[0].RenderRef == "" || hist[0].SyncedAt.IsZero() {
 		t.Errorf("history entry missing renderRef/syncedAt: %+v", hist[0])
 	}
-	if ok, _ := c.renderStore.HasRender(ctx, "ns", "r1", hist[0].RenderRef); !ok {
+	if ok, _ := renders(c).HasRender(ctx, "ns", "r1", hist[0].RenderRef); !ok {
 		t.Errorf("history renderRef %q has no stored blob", hist[0].RenderRef)
 	}
 }
@@ -124,7 +124,7 @@ func TestSyncHandler_HistoryDedupsAcrossReconciles(t *testing.T) {
 			t.Fatalf("syncHandler #%d: %v", i, err)
 		}
 	}
-	hist, err := c.renderStore.History(ctx, "ns", "r1")
+	hist, err := renders(c).History(ctx, "ns", "r1")
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestSyncHandler_RollbackDoesNotDuplicateHistory(t *testing.T) {
 	if err := c.syncHandler(ctx, "ns/r1"); err != nil {
 		t.Fatalf("syncHandler: %v", err)
 	}
-	hist, _ := c.renderStore.History(ctx, "ns", "r1")
+	hist, _ := renders(c).History(ctx, "ns", "r1")
 	if len(hist) != 1 {
 		t.Fatalf("history has %d entries after rollback, want 1 (no duplicate for a re-deployed render)", len(hist))
 	}
@@ -275,10 +275,10 @@ func TestFinalize_DeletesRenderStore(t *testing.T) {
 	if err := c.syncHandler(ctx, "ns/r1"); err != nil {
 		t.Fatalf("syncHandler (finalize): %v", err)
 	}
-	if ok, _ := c.renderStore.HasRender(ctx, "ns", "r1", "sha256:kept"); ok {
+	if ok, _ := renders(c).HasRender(ctx, "ns", "r1", "sha256:kept"); ok {
 		t.Error("render blob survived finalize")
 	}
-	if hist, _ := c.renderStore.History(ctx, "ns", "r1"); len(hist) != 0 {
+	if hist, _ := renders(c).History(ctx, "ns", "r1"); len(hist) != 0 {
 		t.Errorf("history survived finalize: %d entries", len(hist))
 	}
 }
@@ -311,11 +311,11 @@ func TestSyncHandler_GCPrunesHistoryOnReconcile(t *testing.T) {
 	}
 
 	// keepHistory=1 → only the newest entry (this reconcile's render) survives.
-	hist, _ := c.renderStore.History(ctx, "ns", "r1")
+	hist, _ := renders(c).History(ctx, "ns", "r1")
 	if len(hist) != 1 {
 		t.Fatalf("history = %d entries after GC, want 1", len(hist))
 	}
-	if ok, _ := c.renderStore.HasRender(ctx, "ns", "r1", "sha256:old1"); ok {
+	if ok, _ := renders(c).HasRender(ctx, "ns", "r1", "sha256:old1"); ok {
 		t.Error("pruned blob old1 should be reclaimed")
 	}
 }
@@ -484,3 +484,8 @@ func (failingBlobStore) Get(context.Context, string) ([]byte, error) {
 func (failingBlobStore) Exists(context.Context, string) (bool, error)   { return false, nil }
 func (failingBlobStore) List(context.Context, string) ([]string, error) { return nil, nil }
 func (failingBlobStore) Delete(context.Context, string) error           { return nil }
+
+// renders is the render store of c, for the checks of a test.
+func renders(c *Controller) *renderstore.RenderStore {
+	return c.renderStore.(*renderstore.RenderStore)
+}
