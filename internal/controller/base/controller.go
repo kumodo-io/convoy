@@ -254,7 +254,13 @@ func (c *Controller) processNextItem(ctx context.Context) bool {
 	}
 	defer c.queue.Done(key)
 
-	if err := c.reconcile(ctx, key); err != nil {
+	err := c.reconcile(ctx, key)
+	if errors.Is(err, ErrSkippedReconciliation) {
+		// No Forget: the skip can replace the retry of a failure, so its backoff must continue.
+		c.queue.AddAfter(key, staleRequeueDelay)
+		return true
+	}
+	if err != nil {
 		c.queue.AddRateLimited(key)
 		utilruntime.HandleError(fmt.Errorf("%s: syncing %q: %w", c.name, key, err))
 		return true
