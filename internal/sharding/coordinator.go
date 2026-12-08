@@ -372,7 +372,10 @@ func (c *Coordinator) runCallbacks(ctx context.Context) {
 // setOwned swaps the owned set and notifies the OnChange callbacks if it changed.
 func (c *Coordinator) setOwned(newOwned map[int]time.Time) {
 	c.mu.Lock()
-	changed := !sameKeys(c.owned, newOwned)
+	now := c.now()
+	// A shard that expired and was renewed again is a change too: its reconciles
+	// stopped while it was not owned, so they must run again.
+	changed := !sameKeys(c.owned, newOwned) || !sameKeys(validAt(c.owned, now), validAt(newOwned, now))
 	c.owned = newOwned
 	c.mu.Unlock()
 	if changed {
@@ -649,6 +652,16 @@ func indexOf(sorted []string, v string) int {
 		}
 	}
 	return -1
+}
+
+func validAt(m map[int]time.Time, now time.Time) map[int]time.Time {
+	out := make(map[int]time.Time, len(m))
+	for s, until := range m {
+		if now.Before(until) {
+			out[s] = until
+		}
+	}
+	return out
 }
 
 func sameKeys[V any](a, b map[int]V) bool {
