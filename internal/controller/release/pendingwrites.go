@@ -16,7 +16,10 @@ limitations under the License.
 
 package release
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 // pendingWriteTTL limits the wait for the informer event of a write. The event is
 // missing when a relist gives only the latest state. That state is newer than the
@@ -28,22 +31,52 @@ const pendingWriteTTL = 5 * time.Second
 // an older object, also one with the write of another field manager. A reconcile on
 // it computes the status from old data and can repeat a handled /sync or force request.
 type pendingWrites struct {
+	mu     sync.Mutex
 	writes map[string]pendingWrite
 }
 
-type pendingWrite struct{}
+type pendingWrite struct {
+	rv string
+	at time.Time
+}
 
 func newPendingWrites() *pendingWrites { return &pendingWrites{writes: make(map[string]pendingWrite)} }
 
 // record keeps rv as the version that the cache must show for key.
-func (p *pendingWrites) record(key, rv string, at time.Time) {}
+func (p *pendingWrites) record(key, rv string, at time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.writes[key] = pendingWrite{rv: rv, at: at}
+}
 
 // observed forgets key when the cache shows rv, the version of the write.
-func (p *pendingWrites) observed(key, rv string) {}
+func (p *pendingWrites) observed(key, rv string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if w, ok := p.writes[key]; ok && w.rv == rv {
+		delete(p.writes, key)
+	}
+}
 
 // pending reports whether the cache does not show the last write for key yet. A write
 // older than pendingWriteTTL is not pending.
-func (p *pendingWrites) pending(key string, now time.Time) bool { return false }
+func (p *pendingWrites) pending(key string, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w, ok := p.writes[key]
+	if !ok {
+		return false
+	}
+	if now.Sub(w.at) > pendingWriteTTL {
+		delete(p.writes, key)
+		return false
+	}
+	return true
+}
 
 // forget drops the write of key.
-func (p *pendingWrites) forget(key string) {}
+func (p *pendingWrites) forget(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.writes, key)
+}

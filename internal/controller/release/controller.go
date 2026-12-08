@@ -103,8 +103,6 @@ type Controller struct {
 	// failures tracks consecutive transient reconcile failures per Release, to
 	// drive per-Release retry backoff. In-memory; reset on a terminal outcome.
 	failures *failureCounts
-	// staleVersions detects a cached Release that is older than the last status write.
-	staleVersions *staleVersions
 	// pendingWrites detects a cached Release that does not show the last status write.
 	pendingWrites *pendingWrites
 	// now is injectable for tests; defaults to metav1.Now.
@@ -172,7 +170,6 @@ func NewController(
 		releasesForCluster: releasesForCluster,
 		owns:               owns,
 		failures:           newFailureCounts(),
-		staleVersions:      newStaleVersions(),
 		pendingWrites:      newPendingWrites(),
 		now:                metav1.Now,
 	}
@@ -193,11 +190,40 @@ func NewController(
 			return c.owns(c.clusterKeyOf(rel))
 		}))
 	utilruntime.Must(c.WatchInformer(informer.Informer()))
+	_, err := informer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    c.observeRelease,
+		UpdateFunc: func(_, obj any) { c.observeRelease(obj) },
+	})
+	utilruntime.Must(err)
 	return c
 }
 
 // observeRelease forgets the pending write of a Release when the cache shows it.
-func (c *Controller) observeRelease(obj any) {}
+func (c *Controller) observeRelease(obj any) {
+	rel, ok := obj.(*corev1alpha1.Release)
+	if !ok {
+		return
+	}
+	key, err := cache.MetaNamespaceKeyFunc(rel)
+	if err != nil {
+		return
+	}
+	c.pendingWrites.observed(key, rel.ResourceVersion)
+}
+
+// recordWrite makes reconciles of key wait until the cache shows the status write rv.
+// The informer can deliver the event before the record, so recordWrite also checks the
+// cache.
+func (c *Controller) recordWrite(key, rv string) {
+	c.pendingWrites.record(key, rv, c.now().Time)
+	namespace, name, err := cache.SplitMetaNamespaceKey(key)
+	if err != nil {
+		return
+	}
+	if cached, err := c.releaseLister.Releases(namespace).Get(name); err == nil {
+		c.pendingWrites.observed(key, cached.ResourceVersion)
+	}
+}
 
 // clusterKeyOf returns the namespace/name of the cluster a Release targets — the
 // Release's shard key.
@@ -214,7 +240,7 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 
 	rel, err := c.releaseLister.Releases(namespace).Get(name)
 	if apierrors.IsNotFound(err) {
-		c.staleVersions.forget(key)
+		c.pendingWrites.forget(key)
 		return nil // deleted; nothing to do
 	}
 	if err != nil {
@@ -224,12 +250,12 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 	// Sharding gate: another replica owns this Release's target-cluster shard.
 	// Skip everything (including finalization — the owner handles it).
 	if c.owns != nil && !c.owns(c.clusterKeyOf(rel)) {
-		c.staleVersions.forget(key)
+		c.pendingWrites.forget(key)
 		return nil
 	}
 
-	if c.staleVersions.stale(key, rel.ResourceVersion) {
-		klog.V(4).InfoS("skipping release older than the last status write", "release", key, "resourceVersion", rel.ResourceVersion)
+	if c.pendingWrites.pending(key, c.now().Time) {
+		klog.V(4).InfoS("skipping release: the cache does not show the last status write", "release", key, "resourceVersion", rel.ResourceVersion)
 		return base.ErrSkippedReconciliation
 	}
 	listedVersion := rel.ResourceVersion
@@ -301,8 +327,9 @@ func (c *Controller) syncHandler(ctx context.Context, key string) error {
 		if err != nil {
 			return fmt.Errorf("applying status: %w", err)
 		}
-		// The finalizer update can also replace the cached version before this write.
-		c.staleVersions.record(key, updated.ResourceVersion, listedVersion, rel.ResourceVersion)
+		if updated.ResourceVersion != listedVersion {
+			c.recordWrite(key, updated.ResourceVersion)
+		}
 		klog.V(4).InfoS("applied release status", "release", key, "applied", outcome.ready, "reason", outcome.reason)
 	}
 
@@ -730,7 +757,9 @@ func (c *Controller) applyDeletionBlocked(ctx context.Context, key string, rel *
 	if err != nil {
 		return fmt.Errorf("applying status: %w", err)
 	}
-	c.staleVersions.record(key, updated.ResourceVersion, rel.ResourceVersion)
+	if updated.ResourceVersion != rel.ResourceVersion {
+		c.recordWrite(key, updated.ResourceVersion)
+	}
 	return nil
 }
 
