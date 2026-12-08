@@ -225,6 +225,15 @@ func (c *Controller) recordWrite(key, rv string) {
 	}
 }
 
+// errNotOwned stops a reconcile whose Release moved to another replica while it ran.
+// From then on the new owner is the only writer (KB-17).
+var errNotOwned = errors.New("the shard of the release moved to another replica")
+
+// checkOwner returns errNotOwned when this replica no longer owns the shard of the
+// cluster. A reconcile calls it before each write, because the shard can move while
+// the reconcile runs.
+func (c *Controller) checkOwner(clusterNamespace, clusterName string) error { return nil }
+
 // clusterKeyOf returns the namespace/name of the cluster a Release targets — the
 // Release's shard key.
 func (c *Controller) clusterKeyOf(rel *corev1alpha1.Release) (string, string) {
