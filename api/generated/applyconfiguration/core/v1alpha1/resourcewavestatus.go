@@ -42,9 +42,9 @@ type ResourceWaveStatusApplyConfiguration struct {
 	StartedAt *v1.Time `json:"startedAt,omitempty"`
 	// CompletedAt is the time when the wave completed.
 	CompletedAt *v1.Time `json:"completedAt,omitempty"`
-	// FailedAt is the time when the wave failed.
+	// FailedAt is the time when the wave failed or timed out.
 	FailedAt *v1.Time `json:"failedAt,omitempty"`
-	// Message is the failure message.
+	// Message tells why the wave failed or timed out.
 	Message *string `json:"message,omitempty"`
 }
 
