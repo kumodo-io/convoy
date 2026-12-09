@@ -8,7 +8,7 @@ require (
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/google/cel-go v0.30.0
 	github.com/spf13/cobra v1.10.2
-	gocloud.dev v0.49.0
+	gocloud.dev v0.50.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sync v0.25.0
 	gomodules.xyz/jsonpatch/v2 v2.5.0
