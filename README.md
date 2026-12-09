@@ -19,7 +19,6 @@ The documentation is at <https://convoy.kumodo.io/documentation/>.
 - [Guides](https://convoy.kumodo.io/documentation/guides/) — step-by-step tasks.
 - [API Reference](https://convoy.kumodo.io/documentation/reference/) — the fields, conditions and subresources of each kind, and the `kubectl convoy` CLI.
 - [Architecture](https://convoy.kumodo.io/documentation/architecture/) and [Operations](https://convoy.kumodo.io/documentation/operations/) — how convoy is built and how to run it.
-- [Roadmap](https://convoy.kumodo.io/documentation/roadmap/) — what is built and what is planned.
 - [Known Bugs](https://convoy.kumodo.io/documentation/known-bugs/) — known defects, with workarounds.
 
 The documentation source is in [kumodo-io/convoy-docs](https://github.com/kumodo-io/convoy-docs).
