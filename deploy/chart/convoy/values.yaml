@@ -72,7 +72,7 @@ etcd:
   enabled: true
   image:
     repository: registry.k8s.io/etcd
-    tag: 3.5.16-0
+    tag: 3.7.4-0
   persistence:
     size: 1Gi
     # Empty uses the cluster default StorageClass.
