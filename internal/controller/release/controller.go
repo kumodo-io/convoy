@@ -327,9 +327,9 @@ func (c *Controller) sync(ctx context.Context, key string) error {
 	if outcome.waves != nil {
 		newStatus.Waves = outcome.waves
 		newStatus.WavesRenderRef = outcome.wavesRenderRef
-	} else {
-		c.refreshWaveHealth(ctx, rel, &newStatus)
 	}
+	// The records that this pass did not build carry the health of an earlier pass.
+	c.refreshWaveHealth(ctx, rel, &newStatus, outcome.wavesFresh)
 	newStatus.ResolvedRetentionPolicy = c.resolvedRetentionStatus(ctx, rel)
 	// lastHealthy advances whenever the current render is applied and confirmed Healthy —
 	// every resource assessed Healthy for THIS render (AssessedRenderRef == render). The
@@ -872,6 +872,9 @@ type reconcileOutcome struct {
 	// ReleaseInventory that the observer writes. nil keeps the previous list (KB-16).
 	waves          []corev1alpha1.ResourceWaveStatus
 	wavesRenderRef string
+	// wavesFresh is the number of the first records of waves that this pass built.
+	// The later ones come from an earlier pass.
+	wavesFresh int
 	// rollout is the rollout state the state machine (planRollout, or the wave gate)
 	// decided this reconcile — the single transition to stamp. nil only when there is no
 	// failurePolicy (rollout untracked).
@@ -947,6 +950,42 @@ func (st *reconcileState) fail(reason, message string, stage corev1alpha1.Releas
 	st.attempt.Phase = corev1alpha1.ReleaseRenderAttemptPhaseFailed
 	st.attempt.Failure = &corev1alpha1.ReleaseAttemptedRenderFailureStatus{Stage: stage, Message: message}
 	return reconcileOutcome{reason: reason, message: message, attempt: st.attempt}, err
+}
+
+// failWave is fail for the failure of one sync wave: it also records the wave number.
+func (st *reconcileState) failWave(reason, message string, wave int, err error) (reconcileOutcome, error) {
+	out, err := st.fail(reason, message, corev1alpha1.ReleaseRenderAttemptStageSyncing, err)
+	n := int64(wave)
+	st.attempt.Failure.WaveNumber = &n
+	out.attempt = st.attempt
+	return out, err
+}
+
+// currentWave is the status of wave w in a pass that stops at it: its earlier record
+// of this render (prior), else a new one, with state and, for a failure, the reason.
+func currentWave(w waves.Wave, prior map[int64]corev1alpha1.ResourceWaveStatus, state corev1alpha1.ResourceWaveState, now metav1.Time, message string) corev1alpha1.ResourceWaveStatus {
+	ws, ok := prior[int64(w.Number)]
+	if !ok {
+		ws = corev1alpha1.ResourceWaveStatus{Number: int64(w.Number), Resources: len(w.Objects)}
+	}
+	ws.State = state
+	if message != "" {
+		ws.FailedAt, ws.Message = &now, message
+	}
+	return ws
+}
+
+// stoppedAtWave is the status.waves of a pass that stops at wave i: the waves it
+// applied, the current wave, and the earlier records of the later waves of this
+// render. Those records keep their startedAt, which a bounded gate counts from.
+func stoppedAtWave(applied []corev1alpha1.ResourceWaveStatus, waveGroups []waves.Wave, i int, prior map[int64]corev1alpha1.ResourceWaveStatus, current corev1alpha1.ResourceWaveStatus) []corev1alpha1.ResourceWaveStatus {
+	out := append(applied, current)
+	for _, w := range waveGroups[i+1:] {
+		if p, ok := prior[int64(w.Number)]; ok {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // failHook stamps the attempt as failed at a lifecycle-hook phase (recording the
@@ -1370,10 +1409,15 @@ func (c *Controller) stageSync(ctx context.Context, st *reconcileState) (reconci
 		st.applyAttempted = true
 		waveApplied, err := c.deployer.Deploy(ctx, cluster, w.Objects)
 		if err != nil {
+			reason, retry := conditionReasonDeployFailed, err
 			if errors.Is(err, render.ErrUnsupported) || errors.Is(err, clusterconn.ErrUnsupported) {
-				return fail(conditionReasonUnsupported, err.Error(), corev1alpha1.ReleaseRenderAttemptStageSyncing, nil)
+				reason, retry = conditionReasonUnsupported, nil
 			}
-			return fail(conditionReasonDeployFailed, err.Error(), corev1alpha1.ReleaseRenderAttemptStageSyncing, err)
+			out, retry := st.failWave(reason, err.Error(), w.Number, retry)
+			failed := currentWave(w, prior, corev1alpha1.ResourceWaveStateFailed, now, err.Error())
+			out.waves, out.wavesRenderRef = stoppedAtWave(waveStatuses, waveGroups, i, prior, failed), attempt.RenderRef
+			out.wavesFresh = len(waveStatuses)
+			return out, retry
 		}
 		// Tag each ref with the wave it applied in, so the persisted inventory
 		// records per-resource wave membership (for observability) and the gate can
@@ -1466,6 +1510,7 @@ func (c *Controller) stageSync(ctx context.Context, st *reconcileState) (reconci
 		attempt:        attempt,
 		waves:          waveStatuses,
 		wavesRenderRef: attempt.RenderRef,
+		wavesFresh:     len(waveStatuses),
 	}
 	// Record which /sync request this apply satisfied so it isn't re-applied on the
 	// next reconcile; a failed apply above returns early, leaving the request pending
@@ -1800,9 +1845,13 @@ func (c *Controller) waveHealthGate(ctx context.Context, st *reconcileState, wav
 	w, prev := waveGroups[i], waveGroups[i-1]
 	// applyLastHealthy changes st.attempt.RenderRef, but the waves are of this render.
 	renderRef := st.attempt.RenderRef
+	fresh := len(waveStatuses)
 	prevStarted := prior[int64(prev.Number)].StartedAt
 	if w.Bounded && prevStarted != nil && st.now.Sub(prevStarted.Time) > w.Timeout && !renderCompleted(st) {
-		msg := fmt.Sprintf("sync wave %d: preceding wave %d not healthy within %s", w.Number, prev.Number, w.Timeout)
+		reason := fmt.Sprintf("preceding wave %d not healthy within %s", prev.Number, w.Timeout)
+		msg := fmt.Sprintf("sync wave %d: %s", w.Number, reason)
+		timedOut := currentWave(w, prior, corev1alpha1.ResourceWaveStateTimedOut, st.now, reason)
+		waveStatuses := stoppedAtWave(waveStatuses, waveGroups, i, prior, timedOut)
 		startedAt := priorRolloutStartedAt(st.rel, st.attempt.RenderRef, st.now)
 		// A wave failure rolls back only under OnWaveFailure (⊋ release failures).
 		if st.rel.Spec.FailurePolicy != nil && st.rel.Spec.FailurePolicy.Rollback == corev1alpha1.RollbackPolicyOnWaveFailure && rollbackEligible(st.rel) {
@@ -1812,7 +1861,7 @@ func (c *Controller) waveHealthGate(ctx context.Context, st *reconcileState, wav
 				rb := &corev1alpha1.RolloutStatus{State: corev1alpha1.RolloutStateRolledBack, RenderRef: st.attempt.RenderRef, StartedAt: startedAt, Message: msg + "; rolled back to " + st.rel.Status.LastHealthy.RenderRef}
 				out, err := c.applyLastHealthy(ctx, st, rb)
 				if err == nil {
-					out.waves, out.wavesRenderRef = waveStatuses, renderRef
+					out.waves, out.wavesRenderRef, out.wavesFresh = waveStatuses, renderRef, fresh
 					if st.pending {
 						out.handledSyncAt = st.requestedAt
 					}
@@ -1822,22 +1871,28 @@ func (c *Controller) waveHealthGate(ctx context.Context, st *reconcileState, wav
 			}
 		}
 		if st.rel.Spec.FailurePolicy != nil {
-			out, _ := st.fail(conditionReasonRolloutFailed, msg, corev1alpha1.ReleaseRenderAttemptStageSyncing, nil)
+			out, _ := st.failWave(conditionReasonRolloutFailed, msg, w.Number, nil)
 			out.rollout = &corev1alpha1.RolloutStatus{State: corev1alpha1.RolloutStateFailed, RenderRef: st.attempt.RenderRef, StartedAt: startedAt, Message: msg}
-			out.waves, out.wavesRenderRef = waveStatuses, renderRef
+			out.waves, out.wavesRenderRef, out.wavesFresh = waveStatuses, renderRef, fresh
 			return out
 		}
-		out, _ := st.fail(conditionReasonWaveFailed, msg, corev1alpha1.ReleaseRenderAttemptStageSyncing, nil)
-		out.waves, out.wavesRenderRef = waveStatuses, renderRef
+		out, _ := st.failWave(conditionReasonWaveFailed, msg, w.Number, nil)
+		out.waves, out.wavesRenderRef, out.wavesFresh = waveStatuses, renderRef, fresh
 		return out
+	}
+	// The wave waits: Pending, unless this render applied it before.
+	pending, ok := prior[int64(w.Number)]
+	if !ok {
+		pending = currentWave(w, nil, corev1alpha1.ResourceWaveStatePending, st.now, "")
 	}
 	// Not healthy yet: hold. Partial rollout — do NOT prune or advance lastSuccessful.
 	return reconcileOutcome{
 		reason:         conditionReasonWaitingForWaveHealth,
 		message:        fmt.Sprintf("waiting for wave %d to become healthy before applying wave %d", prev.Number, w.Number),
 		attempt:        st.attempt,
-		waves:          waveStatuses,
+		waves:          stoppedAtWave(waveStatuses, waveGroups, i, prior, pending),
 		wavesRenderRef: renderRef,
+		wavesFresh:     fresh,
 	}
 }
 
@@ -2304,12 +2359,13 @@ func precedingWaveHealthy(precedingRefs []inventory.Ref, stateByID map[string]*c
 	return true
 }
 
-// refreshWaveHealth recomputes healthy for a kept status.waves list. Only resources that
-// the render of the list applied count, with health assessed for that render. A wave
-// without such resources gets an unknown health: its render is not on the cluster, for
-// example while a RolledBack rollout holds the last-healthy render.
-func (c *Controller) refreshWaveHealth(ctx context.Context, rel *corev1alpha1.Release, s *corev1alpha1.ReleaseStatus) {
-	if len(s.Waves) == 0 {
+// refreshWaveHealth recomputes healthy for the records of status.waves from index from
+// on: the records that the current pass did not build. Only resources that the render
+// of the list applied count, with health assessed for that render. A wave without such
+// resources gets an unknown health: its render is not on the cluster, for example while
+// a RolledBack rollout holds the last-healthy render.
+func (c *Controller) refreshWaveHealth(ctx context.Context, rel *corev1alpha1.Release, s *corev1alpha1.ReleaseStatus, from int) {
+	if from >= len(s.Waves) {
 		return
 	}
 	refs, _, err := c.inventory.Get(ctx, rel.Namespace, rel.Name)
@@ -2329,7 +2385,7 @@ func (c *Controller) refreshWaveHealth(ctx context.Context, rel *corev1alpha1.Re
 		}
 	}
 	noHealthBar := rel.Spec.HealthAssessment == nil
-	for i := range s.Waves {
+	for i := from; i < len(s.Waves); i++ {
 		m := members[s.Waves[i].Number]
 		if len(m) == 0 {
 			s.Waves[i].Healthy = nil

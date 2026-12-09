@@ -33,8 +33,10 @@ type ReleaseAttemptedRenderFailureStatusApplyConfiguration struct {
 	MutationIndex *int `json:"mutationIndex,omitempty"`
 	// Message is the failure message.
 	Message *string `json:"message,omitempty"`
-	// WaveNumber is the wave number of the failure.
-	WaveNumber *int32 `json:"waveNumber,omitempty"`
+	// WaveNumber is the number of the wave that failed: the wave whose apply failed,
+	// or the wave whose wait for the preceding wave timed out. status.waves has the
+	// details of that wave. It is not set for a failure outside the waves.
+	WaveNumber *int64 `json:"waveNumber,omitempty"`
 	// HookName is the name of the hook that failed.
 	HookName *string `json:"hookName,omitempty"`
 	// HookPhase is the phase of the hook that failed.
@@ -74,7 +76,7 @@ func (b *ReleaseAttemptedRenderFailureStatusApplyConfiguration) WithMessage(valu
 // WithWaveNumber sets the WaveNumber field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the WaveNumber field is set to the value of the last call.
-func (b *ReleaseAttemptedRenderFailureStatusApplyConfiguration) WithWaveNumber(value int32) *ReleaseAttemptedRenderFailureStatusApplyConfiguration {
+func (b *ReleaseAttemptedRenderFailureStatusApplyConfiguration) WithWaveNumber(value int64) *ReleaseAttemptedRenderFailureStatusApplyConfiguration {
 	b.WaveNumber = &value
 	return b
 }

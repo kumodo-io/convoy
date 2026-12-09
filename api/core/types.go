@@ -211,9 +211,10 @@ const (
 type ResourceWaveState string
 
 const (
-	ResourceWaveStateCompleted  ResourceWaveState = "Completed"
-	ResourceWaveStateInProgress ResourceWaveState = "InProgress"
-	ResourceWaveStateFailed     ResourceWaveState = "Failed"
+	ResourceWaveStateCompleted ResourceWaveState = "Completed"
+	ResourceWaveStateFailed    ResourceWaveState = "Failed"
+	ResourceWaveStatePending   ResourceWaveState = "Pending"
+	ResourceWaveStateTimedOut  ResourceWaveState = "TimedOut"
 )
 
 type LifecycleHookPhase string
@@ -599,7 +600,7 @@ type ReleaseAttemptedRenderFailureStatus struct {
 	Stage         ReleaseRenderAttemptStage
 	MutationIndex int
 	Message       string
-	WaveNumber    int32
+	WaveNumber    *int64
 	HookName      string
 	HookPhase     *LifecycleHookPhase
 }

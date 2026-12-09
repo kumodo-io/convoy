@@ -248,8 +248,13 @@ func TestWaves_ForcedFailedApplyDropsOldClocks(t *testing.T) {
 
 	_ = c.syncHandler(context.Background(), "ns/r1")
 	got := statusUpdate(client.Actions())
-	if got.Status.WavesRenderRef != render || len(got.Status.Waves) != 0 {
-		t.Fatalf("waves = %+v for %q after a forced apply failed, want none for %q", got.Status.Waves, got.Status.WavesRenderRef, render)
+	if got.Status.WavesRenderRef != render {
+		t.Fatalf("wavesRenderRef = %q after a forced apply failed, want %q", got.Status.WavesRenderRef, render)
+	}
+	for _, w := range got.Status.Waves {
+		if w.StartedAt != nil {
+			t.Fatalf("wave %d keeps startedAt %v after a forced apply failed, want no clock from before the force", w.Number, w.StartedAt)
+		}
 	}
 
 	c, client = newTestController(t, nextPass(t, rel, client.Actions()), reachableCluster(), coord, &fakeDeployer{})

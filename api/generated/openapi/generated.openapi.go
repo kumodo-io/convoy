@@ -2178,9 +2178,9 @@ func schema_convoy_api_core_v1alpha1_ReleaseAttemptedRenderFailureStatus(ref com
 					},
 					"waveNumber": {
 						SchemaProps: spec.SchemaProps{
-							Description: "WaveNumber is the wave number of the failure.",
+							Description: "WaveNumber is the number of the wave that failed: the wave whose apply failed, or the wave whose wait for the preceding wave timed out. status.waves has the details of that wave. It is not set for a failure outside the waves.",
 							Type:        []string{"integer"},
-							Format:      "int32",
+							Format:      "int64",
 						},
 					},
 					"hookName": {
@@ -4479,10 +4479,10 @@ func schema_convoy_api_core_v1alpha1_ResourceWaveStatus(ref common.ReferenceCall
 					},
 					"state": {
 						SchemaProps: spec.SchemaProps{
-							Description: "State is the state of the wave.\n\nPossible enum values:\n - `\"Completed\"` is the state of a resource wave that has been completed.\n - `\"Failed\"` is the state of a resource wave that has failed. Reserved: the controller does not write this state yet. It writes only Completed.\n - `\"InProgress\"` is the state of a resource wave that is in progress. Reserved: the controller does not write this state yet. It writes only Completed.\n - `\"Pending\"` is the state of a resource wave that is pending. Reserved: the controller does not write this state yet. It writes only Completed.\n - `\"TimedOut\"` is the state of a resource wave that has timed out. Reserved: the controller does not write this state yet. It writes only Completed.",
+							Description: "State is the state of the wave.\n\nPossible enum values:\n - `\"Completed\"` is the state of a wave that the controller applied. The healthy field of the wave tells whether its resources are healthy.\n - `\"Failed\"` is the state of a wave whose apply failed. failedAt and message tell when and why.\n - `\"Pending\"` is the state of a wave that waits for the preceding wave to become healthy before the controller applies it.\n - `\"TimedOut\"` is the state of a waitForHealthyWithTimeout wave whose wait for the preceding wave passed its timeout. failedAt and message tell when and why.",
 							Type:        []string{"string"},
 							Format:      "",
-							Enum:        []interface{}{"Completed", "Failed", "InProgress", "Pending", "TimedOut"},
+							Enum:        []interface{}{"Completed", "Failed", "Pending", "TimedOut"},
 						},
 					},
 					"startedAt": {
@@ -4499,13 +4499,13 @@ func schema_convoy_api_core_v1alpha1_ResourceWaveStatus(ref common.ReferenceCall
 					},
 					"failedAt": {
 						SchemaProps: spec.SchemaProps{
-							Description: "FailedAt is the time when the wave failed.",
+							Description: "FailedAt is the time when the wave failed or timed out.",
 							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
 						},
 					},
 					"message": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Message is the failure message.",
+							Description: "Message tells why the wave failed or timed out.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

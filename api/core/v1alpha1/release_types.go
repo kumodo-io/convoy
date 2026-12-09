@@ -227,23 +227,21 @@ const (
 type ResourceWaveState string
 
 const (
-	// ResourceWaveStateCompleted is the state of a resource wave that has been completed.
+	// ResourceWaveStateCompleted is the state of a wave that the controller applied.
+	// The healthy field of the wave tells whether its resources are healthy.
 	ResourceWaveStateCompleted ResourceWaveState = "Completed"
 
-	// ResourceWaveStateInProgress is the state of a resource wave that is in progress.
-	// Reserved: the controller does not write this state yet. It writes only Completed.
-	ResourceWaveStateInProgress ResourceWaveState = "InProgress"
-
-	// ResourceWaveStateFailed is the state of a resource wave that has failed.
-	// Reserved: the controller does not write this state yet. It writes only Completed.
+	// ResourceWaveStateFailed is the state of a wave whose apply failed. failedAt and
+	// message tell when and why.
 	ResourceWaveStateFailed ResourceWaveState = "Failed"
 
-	// ResourceWaveStatePending is the state of a resource wave that is pending.
-	// Reserved: the controller does not write this state yet. It writes only Completed.
+	// ResourceWaveStatePending is the state of a wave that waits for the preceding
+	// wave to become healthy before the controller applies it.
 	ResourceWaveStatePending ResourceWaveState = "Pending"
 
-	// ResourceWaveStateTimedOut is the state of a resource wave that has timed out.
-	// Reserved: the controller does not write this state yet. It writes only Completed.
+	// ResourceWaveStateTimedOut is the state of a waitForHealthyWithTimeout wave
+	// whose wait for the preceding wave passed its timeout. failedAt and message tell
+	// when and why.
 	ResourceWaveStateTimedOut ResourceWaveState = "TimedOut"
 )
 
@@ -1138,8 +1136,10 @@ type ReleaseAttemptedRenderFailureStatus struct {
 	// Message is the failure message.
 	Message string `json:"message"`
 
-	// WaveNumber is the wave number of the failure.
-	WaveNumber int32 `json:"waveNumber,omitempty"`
+	// WaveNumber is the number of the wave that failed: the wave whose apply failed,
+	// or the wave whose wait for the preceding wave timed out. status.waves has the
+	// details of that wave. It is not set for a failure outside the waves.
+	WaveNumber *int64 `json:"waveNumber,omitempty"`
 
 	// HookName is the name of the hook that failed.
 	HookName string `json:"hookName,omitempty"`
@@ -1171,10 +1171,10 @@ type ResourceWaveStatus struct {
 	// CompletedAt is the time when the wave completed.
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 
-	// FailedAt is the time when the wave failed.
+	// FailedAt is the time when the wave failed or timed out.
 	FailedAt *metav1.Time `json:"failedAt,omitempty"`
 
-	// Message is the failure message.
+	// Message tells why the wave failed or timed out.
 	Message string `json:"message,omitempty"`
 }
 
