@@ -186,3 +186,55 @@ func TestWaveState_FailedWaveNumberIsNeverLost(t *testing.T) {
 		})
 	}
 }
+
+// TestWaveState_KeptWavesGetCurrentHealth: a pass that stops at a wave keeps the
+// records of the later waves of the render. Their healthy comes from the inventory,
+// not from the last pass.
+func TestWaveState_KeptWavesGetCurrentHealth(t *testing.T) {
+	files := map[string][]byte{}
+	paths := make([]string, 0, 4)
+	for i := range 4 {
+		ann := ""
+		if i == 1 {
+			ann = "    convoy.kumodo.io/sync-strategy: \"waitForHealthy\"\n"
+		}
+		name := fmt.Sprintf("w%d", i)
+		files[name+".yaml"] = fmt.Appendf(nil, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n  annotations:\n    convoy.kumodo.io/sync-wave: \"%d\"\n%s", name, i, ann)
+		paths = append(paths, name+".yaml")
+	}
+	coord := &fakeCoordinator{result: fetch.Result{Ready: true, Revision: waveRevision, Artifact: artifact.Artifact{Files: files}}}
+	rel := manifestsRelease()
+	rel.Spec.Content = manifestsContent(paths...)
+	rel.Spec.HealthAssessment = &corev1alpha1.ReleaseHealthAssessment{}
+	render := renderRefFor(t, rel, coord)
+	for i := range 4 {
+		rel.Status.Waves = append(rel.Status.Waves, corev1alpha1.ResourceWaveStatus{
+			Number: int64(i), Applied: new(true), Healthy: new(true), State: corev1alpha1.ResourceWaveStateCompleted,
+			StartedAt: &pastStart, CompletedAt: &pastStart,
+		})
+	}
+	rel.Status.WavesRenderRef = render
+	rel.Status.LastAttempted = &corev1alpha1.ReleaseAttemptedRenderStatus{RenderRef: render}
+	rel.Status.LastSuccessful = &corev1alpha1.ReleaseAttemptedRenderStatus{RenderRef: render}
+	c, client := newTestController(t, rel, reachableCluster(), coord, &fakeDeployer{})
+	refs := make([]inventory.Ref, 0, 4)
+	for i, healthy := range []bool{false, true, false, false} {
+		r := degradedAt(fmt.Sprintf("w%d", i), render)
+		if healthy {
+			r = healthyAt(fmt.Sprintf("w%d", i), render)
+		}
+		r.Wave, r.RenderRef = i, render
+		refs = append(refs, r)
+	}
+	putInv(t, c, refs...)
+
+	if err := c.syncHandler(context.Background(), "ns/r1"); err != nil {
+		t.Fatalf("syncHandler: %v", err)
+	}
+	got := statusUpdate(client.Actions())
+	for i, want := range []bool{false, true, false, false} {
+		if w := waveOf(t, got, int64(i)); w.Healthy == nil || *w.Healthy != want {
+			t.Errorf("wave %d healthy = %v, want %v (from the inventory)", i, w.Healthy, want)
+		}
+	}
+}
