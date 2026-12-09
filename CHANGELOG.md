@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.11.2](https://github.com/kumodo-io/convoy/compare/v0.11.1...v0.11.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** update module gocloud.dev to v0.49.0 ([#86](https://github.com/kumodo-io/convoy/issues/86)) ([ac3d9ce](https://github.com/kumodo-io/convoy/commit/ac3d9cea8c10c6576c67a39e124191a3e62cecee))
+* **deps:** update module golang.org/x/crypto to v0.60.0 ([#87](https://github.com/kumodo-io/convoy/issues/87)) ([69bf68c](https://github.com/kumodo-io/convoy/commit/69bf68c83632c6ed3c9af525b52e7a7a6dcf533f))
+* **deps:** update module google.golang.org/grpc to v1.85.0 ([#90](https://github.com/kumodo-io/convoy/issues/90)) ([7237d98](https://github.com/kumodo-io/convoy/commit/7237d985a8b1dd89f8b2d72e77904fc2ac42ca80))
+* kb-15 force sync after apply ([#120](https://github.com/kumodo-io/convoy/issues/120)) ([e02e21c](https://github.com/kumodo-io/convoy/commit/e02e21c2e4f829e47a6568430b1c76f667b71173))
+* kb-16 keep waves ([#122](https://github.com/kumodo-io/convoy/issues/122)) ([4e592ec](https://github.com/kumodo-io/convoy/commit/4e592ecd60961a55808bcf2b1188a372473686a9))
+* kb-17 drop expired shards ([#123](https://github.com/kumodo-io/convoy/issues/123)) ([dfb5642](https://github.com/kumodo-io/convoy/commit/dfb564205167b35e9155764fe8d2988ffa132f3c))
+* kb-18 require wave timeout ([#124](https://github.com/kumodo-io/convoy/issues/124)) ([f004c80](https://github.com/kumodo-io/convoy/commit/f004c80d2d6a260e633d3bb2634e4d1ad9fff18b))
+* kb-19 wave failure number ([#125](https://github.com/kumodo-io/convoy/issues/125)) ([3ee770e](https://github.com/kumodo-io/convoy/commit/3ee770ece70803615f3ee8752d57c6fe10471ad4))
+* skip stale cache reconcile ([#121](https://github.com/kumodo-io/convoy/issues/121)) ([c61377d](https://github.com/kumodo-io/convoy/commit/c61377df991bba1778ba27a10dabd4b8fb3ac78e))
+
 ## [0.11.1](https://github.com/kumodo-io/convoy/compare/v0.11.0...v0.11.1) (2026-11-08)
 
 

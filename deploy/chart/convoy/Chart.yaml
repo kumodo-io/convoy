@@ -2,8 +2,8 @@ apiVersion: v2
 name: convoy
 description: Convoy aggregated API server, controller manager and observer.
 type: application
-version: 0.11.1
-appVersion: 0.11.1
+version: 0.11.2
+appVersion: 0.11.2
 home: https://github.com/kumodo-io/convoy
 sources:
   - https://github.com/kumodo-io/convoy
