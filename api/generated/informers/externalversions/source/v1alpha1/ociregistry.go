@@ -116,7 +116,7 @@ func NewOCIRegistryInformerWithOptions(client versioned.Interface, namespace str
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewTypedOCIRegistryInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) OCIRegistryIndexInformer {
-	gvr := schema.GroupVersionResource{Group: "source.convoy.kumodo.io", Version: "v1alpha1", Resource: "ociregistrys"}
+	gvr := schema.GroupVersionResource{Group: "source.convoy.kumodo.io", Version: "v1alpha1", Resource: "ociregistries"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
 	return cache.NewTypedSharedIndexInformer[*apisourcev1alpha1.OCIRegistry](cache.NewSharedIndexInformerWithOptions(

@@ -43,6 +43,7 @@ type ReleaseInterface interface {
 	// Add a +genclient:noStatus comment above the type to avoid generating UpdateStatus().
 	UpdateStatus(ctx context.Context, release *corev1alpha1.Release, opts v1.UpdateOptions) (*corev1alpha1.Release, error)
 	Delete(ctx context.Context, name string, opts v1.DeleteOptions) error
+	DeleteWithResult(ctx context.Context, name string, opts v1.DeleteOptions) (v1.APIResult, error)
 	DeleteCollection(ctx context.Context, opts v1.DeleteOptions, listOpts v1.ListOptions) error
 	Get(ctx context.Context, name string, opts v1.GetOptions) (*corev1alpha1.Release, error)
 	List(ctx context.Context, opts v1.ListOptions) (*corev1alpha1.ReleaseList, error)

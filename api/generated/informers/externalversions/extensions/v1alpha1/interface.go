@@ -24,9 +24,9 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
-	// GlobalHealthRuleSets returns a GlobalHealthRuleSetInformer.
+	// GlobalHealthRuleSets returns a TypedGlobalHealthRuleSetInformer.
 	GlobalHealthRuleSets() TypedGlobalHealthRuleSetInformer
-	// HealthRuleSets returns a HealthRuleSetInformer.
+	// HealthRuleSets returns a TypedHealthRuleSetInformer.
 	HealthRuleSets() TypedHealthRuleSetInformer
 }
 

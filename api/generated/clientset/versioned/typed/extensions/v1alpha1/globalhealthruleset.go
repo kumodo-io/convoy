@@ -41,6 +41,7 @@ type GlobalHealthRuleSetInterface interface {
 	Create(ctx context.Context, globalHealthRuleSet *extensionsv1alpha1.GlobalHealthRuleSet, opts v1.CreateOptions) (*extensionsv1alpha1.GlobalHealthRuleSet, error)
 	Update(ctx context.Context, globalHealthRuleSet *extensionsv1alpha1.GlobalHealthRuleSet, opts v1.UpdateOptions) (*extensionsv1alpha1.GlobalHealthRuleSet, error)
 	Delete(ctx context.Context, name string, opts v1.DeleteOptions) error
+	DeleteWithResult(ctx context.Context, name string, opts v1.DeleteOptions) (v1.APIResult, error)
 	DeleteCollection(ctx context.Context, opts v1.DeleteOptions, listOpts v1.ListOptions) error
 	Get(ctx context.Context, name string, opts v1.GetOptions) (*extensionsv1alpha1.GlobalHealthRuleSet, error)
 	List(ctx context.Context, opts v1.ListOptions) (*extensionsv1alpha1.GlobalHealthRuleSetList, error)
