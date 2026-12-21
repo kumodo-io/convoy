@@ -63,7 +63,7 @@ run = [
 
 [tasks.actionlint]
 description = "Run linter for workflows"
-run = 'arbitre -c .github/jactionlint.yaml'
+run = 'arbitre -c .github/arbitre.yaml'
 
 [tasks.codegen]
 description = "Run code generators"
