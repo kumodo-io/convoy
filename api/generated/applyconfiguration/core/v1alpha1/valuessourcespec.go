@@ -20,7 +20,7 @@ package v1alpha1
 
 import (
 	corev1alpha1 "github.com/kumodo-io/convoy/api/core/v1alpha1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextensionsv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	v1 "k8s.io/client-go/applyconfigurations/core/v1"
 )
 

@@ -116,7 +116,7 @@ func NewHelmRegistryInformerWithOptions(client versioned.Interface, namespace st
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewTypedHelmRegistryInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) HelmRegistryIndexInformer {
-	gvr := schema.GroupVersionResource{Group: "source.convoy.kumodo.io", Version: "v1alpha1", Resource: "helmregistrys"}
+	gvr := schema.GroupVersionResource{Group: "source.convoy.kumodo.io", Version: "v1alpha1", Resource: "helmregistries"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
 	return cache.NewTypedSharedIndexInformer[*apisourcev1alpha1.HelmRegistry](cache.NewSharedIndexInformerWithOptions(

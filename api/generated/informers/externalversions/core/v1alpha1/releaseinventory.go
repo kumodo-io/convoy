@@ -116,7 +116,7 @@ func NewReleaseInventoryInformerWithOptions(client versioned.Interface, namespac
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewTypedReleaseInventoryInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) ReleaseInventoryIndexInformer {
-	gvr := schema.GroupVersionResource{Group: "core.convoy.kumodo.io", Version: "v1alpha1", Resource: "releaseinventorys"}
+	gvr := schema.GroupVersionResource{Group: "core.convoy.kumodo.io", Version: "v1alpha1", Resource: "releaseinventories"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
 	return cache.NewTypedSharedIndexInformer[*apicorev1alpha1.ReleaseInventory](cache.NewSharedIndexInformerWithOptions(

@@ -116,7 +116,7 @@ func NewGitRepositoryInformerWithOptions(client versioned.Interface, namespace s
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
 func NewTypedGitRepositoryInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) GitRepositoryIndexInformer {
-	gvr := schema.GroupVersionResource{Group: "source.convoy.kumodo.io", Version: "v1alpha1", Resource: "gitrepositorys"}
+	gvr := schema.GroupVersionResource{Group: "source.convoy.kumodo.io", Version: "v1alpha1", Resource: "gitrepositories"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
 	return cache.NewTypedSharedIndexInformer[*apisourcev1alpha1.GitRepository](cache.NewSharedIndexInformerWithOptions(

@@ -20,7 +20,7 @@ package main
 import (
 	"os"
 
-	genericapiserver "k8s.io/apiserver/pkg/server"
+	genericapiserver "k8s.io/apiserver/pkg/server/signals"
 	"k8s.io/component-base/cli"
 
 	"github.com/kumodo-io/convoy/internal/apiserver"

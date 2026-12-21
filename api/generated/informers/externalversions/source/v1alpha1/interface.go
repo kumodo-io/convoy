@@ -24,11 +24,11 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
-	// GitRepositories returns a GitRepositoryInformer.
+	// GitRepositories returns a TypedGitRepositoryInformer.
 	GitRepositories() TypedGitRepositoryInformer
-	// HelmRegistries returns a HelmRegistryInformer.
+	// HelmRegistries returns a TypedHelmRegistryInformer.
 	HelmRegistries() TypedHelmRegistryInformer
-	// OCIRegistries returns a OCIRegistryInformer.
+	// OCIRegistries returns a TypedOCIRegistryInformer.
 	OCIRegistries() TypedOCIRegistryInformer
 }
 

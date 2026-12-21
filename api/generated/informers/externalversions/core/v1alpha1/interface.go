@@ -24,11 +24,11 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
-	// Clusters returns a ClusterInformer.
+	// Clusters returns a TypedClusterInformer.
 	Clusters() TypedClusterInformer
-	// Releases returns a ReleaseInformer.
+	// Releases returns a TypedReleaseInformer.
 	Releases() TypedReleaseInformer
-	// ReleaseInventories returns a ReleaseInventoryInformer.
+	// ReleaseInventories returns a TypedReleaseInventoryInformer.
 	ReleaseInventories() TypedReleaseInventoryInformer
 }
 
