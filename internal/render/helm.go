@@ -24,9 +24,11 @@ import (
 	"sort"
 	"strings"
 
-	"helm.sh/helm/v3/pkg/chart/loader"
-	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/engine"
+	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/chart/common/util"
+	"helm.sh/helm/v4/pkg/chart/loader/archive"
+	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	"helm.sh/helm/v4/pkg/engine"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
@@ -91,11 +93,11 @@ func renderHelm(spec *corev1alpha1.ReleaseContentHelmSpec, art artifact.Artifact
 		return nil, err
 	}
 
-	values, err := chartutil.ToRenderValues(chrt, userValues, chartutil.ReleaseOptions{
+	values, err := util.ToRenderValues(chrt, userValues, common.ReleaseOptions{
 		Name:      name,
 		Namespace: namespace,
 		IsInstall: true,
-	}, chartutil.DefaultCapabilities)
+	}, common.DefaultCapabilities)
 	if err != nil {
 		return nil, fmt.Errorf("building render values: %w", err)
 	}
@@ -137,13 +139,13 @@ func renderHelm(spec *corev1alpha1.ReleaseContentHelmSpec, art artifact.Artifact
 // chartFiles extracts the chart subtree rooted at p from the artifact, re-rooting
 // keys so Chart.yaml sits at the root (as loader.LoadFiles expects). p may be
 // "", ".", or a directory like "charts/app".
-func chartFiles(files map[string][]byte, p string) []*loader.BufferedFile {
+func chartFiles(files map[string][]byte, p string) []*archive.BufferedFile {
 	p = strings.TrimPrefix(p, "/")
 	prefix := strings.TrimSuffix(p, "/") + "/"
 	if p == "" || p == "." {
 		prefix = ""
 	}
-	var out []*loader.BufferedFile
+	var out []*archive.BufferedFile
 	for name, data := range files {
 		if prefix != "" && !strings.HasPrefix(name, prefix) {
 			continue
@@ -152,7 +154,7 @@ func chartFiles(files map[string][]byte, p string) []*loader.BufferedFile {
 		if rel == "" {
 			continue
 		}
-		out = append(out, &loader.BufferedFile{Name: rel, Data: data})
+		out = append(out, &archive.BufferedFile{Name: rel, Data: data})
 	}
 	return out
 }

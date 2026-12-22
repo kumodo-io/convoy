@@ -43,7 +43,7 @@ import (
 
 // helmIndex is the subset of a Helm repository index.yaml we need to resolve a
 // chart coordinate to a download URL. Parsed with a local type to avoid pulling
-// helm.sh/helm/v3/pkg/repo, which transitively drags in the kube/ORAS tree.
+// helm.sh/helm/v4/pkg/repo, which transitively drags in the kube/ORAS tree.
 type helmIndex struct {
 	Entries map[string][]helmChartVersion `json:"entries"`
 }
