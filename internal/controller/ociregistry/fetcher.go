@@ -33,7 +33,7 @@ import (
 	"net/http"
 	"strings"
 
-	"helm.sh/helm/v3/pkg/registry"
+	"helm.sh/helm/v4/pkg/registry"
 
 	authv1 "github.com/kumodo-io/convoy/api/auth/v1alpha1"
 	sourcev1alpha1 "github.com/kumodo-io/convoy/api/source/v1alpha1"
