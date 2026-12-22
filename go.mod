@@ -12,6 +12,7 @@ require (
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sync v0.25.0
 	gomodules.xyz/jsonpatch/v2 v2.5.0
+	gomodules.xyz/jsonpatch/v3 v3.0.1
 	google.golang.org/grpc v1.85.0
 	helm.sh/helm/v4 v4.3.3
 	k8s.io/api v0.38.0
