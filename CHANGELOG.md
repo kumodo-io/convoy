@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.11.3](https://github.com/kumodo-io/convoy/compare/v0.11.2...v0.11.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/go-git/go-git/v5 to v5.19.5 ([#129](https://github.com/kumodo-io/convoy/issues/129)) ([ebb7f40](https://github.com/kumodo-io/convoy/commit/ebb7f404d65693f0fae94949033a2ae02faa6e12))
+* **deps:** update module sigs.k8s.io/kustomize/api to v0.21.3 ([#78](https://github.com/kumodo-io/convoy/issues/78)) ([74a70f1](https://github.com/kumodo-io/convoy/commit/74a70f1e4de1e2c348151ea69d5bd8e6c61b2f3a))
+
+
+### Miscellaneous
+
+* **deps:** migrate arbitre ([#137](https://github.com/kumodo-io/convoy/issues/137)) ([20fbbb3](https://github.com/kumodo-io/convoy/commit/20fbbb3d12fac9438579547e0c7048501ebc9364))
+* **deps:** update github actions ([#130](https://github.com/kumodo-io/convoy/issues/130)) ([83098e5](https://github.com/kumodo-io/convoy/commit/83098e5a1768d8717b315eeb974e838a1fd81f8d))
+* **deps:** update helm to v4 ([#138](https://github.com/kumodo-io/convoy/issues/138)) ([cfb255c](https://github.com/kumodo-io/convoy/commit/cfb255c7ea9101e31fa1792523aa8ebe0c541f65))
+* **deps:** update mise tools ([#131](https://github.com/kumodo-io/convoy/issues/131)) ([9576cd4](https://github.com/kumodo-io/convoy/commit/9576cd4553037af9398a6c79335cf669547a08f6))
+* update k8s dependencies ([#135](https://github.com/kumodo-io/convoy/issues/135)) ([aeb680b](https://github.com/kumodo-io/convoy/commit/aeb680baea15ad94897aabb607b5ed93ef4355c2))
+
 ## [0.11.2](https://github.com/kumodo-io/convoy/compare/v0.11.1...v0.11.2) (2026-12-09)
 
 
